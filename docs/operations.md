@@ -146,6 +146,7 @@ Tools:
 - `memory_store_batch`
 - `memory_link_batch`
 - `graph_query`
+- `memory_batch` (read-only calls only)
 
 Resources:
 

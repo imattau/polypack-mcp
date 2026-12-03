@@ -20,6 +20,10 @@ def _raise_keyboard_interrupt(signum, frame):
     raise KeyboardInterrupt
 
 
+MAX_BATCH = 20
+READ_OPERATIONS = ("neighbors", "schema", "relationship_diagnostics")
+
+
 class ReadWriteLock:
     """Allow concurrent reads while keeping graph mutations exclusive."""
 
@@ -742,6 +746,39 @@ def create_server(backend: MemoryBackend | None = None, host: str = "127.0.0.1",
         with lock():
             return backend.graph_query(operation, **args)
 
+    readers = {tool.__name__: tool for tool in (memory_get, memory_recall, memory_thread, memory_context,
+                                                memory_list_contexts, graph_query)}
+
+    @mcp.tool()
+    def memory_batch(calls: list[dict]) -> list[dict]:
+        """Run several read-only memory calls in one request, to save round trips.
+
+        Each item is {"tool": name, "arguments": {...}}, with name one of memory_get,
+        memory_recall, memory_thread, memory_context, memory_list_contexts, or
+        graph_query (neighbors, schema or relationship_diagnostics only). At most 20.
+        Nothing that writes or deletes can run here. Results come back in order as
+        {"tool", "ok", "result"} or {"tool", "ok": false, "error"}; one failure does
+        not stop the others. The calls are not a single consistent snapshot.
+        """
+        if not calls or len(calls) > MAX_BATCH:
+            raise ValueError(f"calls must hold 1 to {MAX_BATCH} items")
+        planned = []
+        for call in calls:  # refuse the whole batch before running any of it
+            name, args = call.get("tool"), call.get("arguments") or {}
+            if name not in readers or not isinstance(args, dict):
+                raise ValueError(f"memory_batch only reads; tool must be one of: {', '.join(readers)}")
+            if name == "graph_query" and args.get("operation") not in READ_OPERATIONS:
+                raise ValueError(f"memory_batch only reads; graph_query operation must be one of: "
+                                 f"{', '.join(READ_OPERATIONS)}")
+            planned.append((name, args))
+        results = []
+        for name, args in planned:
+            try:
+                results.append({"tool": name, "ok": True, "result": readers[name](**args)})
+            except Exception as error:
+                results.append({"tool": name, "ok": False, "error": str(error)})
+        return results
+
     @mcp.resource("polypack://memory/context/{context}")
     def context_resource(context: str) -> str:
         with operation_lock.read():
@@ -779,7 +816,8 @@ def create_server(backend: MemoryBackend | None = None, host: str = "127.0.0.1",
 7. Follow a handoff chain with memory_recall(include_neighbors=true,
    edge_types=[RESPONDS_TO], depth=1 or 2, neighbor_limit=1 or more).
 8. Call memory_feedback after a retrieved memory materially helps or misleads.
-9. Use memory_list_contexts to discover namespaces. Use memory_delete only for
+9. Use memory_batch to run several reads in one request.
+10. Use memory_list_contexts to discover namespaces. Use memory_delete only for
    deliberate permanent cleanup with confirm=true.
 
 Graph edges are authoritative for relationships. Use graph_query with

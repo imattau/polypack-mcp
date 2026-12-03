@@ -83,7 +83,11 @@ def test_saved_commands_from_earlier_releases_are_upgraded():
     edited = old + ["--model", "x"]
     assert agents.upgrade({"opencode": old, "agy": edited, "mine": ["x"]}) == {
         "opencode": agents.launch_argv("opencode"), "agy": edited, "mine": ["x"]}
-    assert len(agents.PREVIOUS["codex"][0]) == len(agents.CODEX_LAUNCH) - 2
+    assert [len(agents.CODEX_LAUNCH) - len(old) for old in agents.PREVIOUS["codex"]] == [2, 4]
+    for name in ("codex", "agy", "copilot"):
+        before = agents.PREVIOUS[name][0 if name == "codex" else 1]
+        assert "memory_batch" not in " ".join(before)
+        assert agents.upgrade({name: before}) == {name: agents.launch_argv(name)}
 
 
 def test_activity_reads_each_agents_events():

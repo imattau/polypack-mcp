@@ -165,11 +165,12 @@ pip install -e '.[polypack]'
 polypack-mcp --store ./polypack-data
 ```
 
-The server exposes seventeen focused tools: `memory_store`, `memory_get`,
+The server exposes focused tools: `memory_store`, `memory_get`,
 `memory_update`, `memory_list_contexts`, `memory_delete`, `memory_recall`,
 `memory_context`, `memory_feedback`, `memory_suppress`, `memory_supersede`,
 `memory_consolidate`, `memory_link`, `memory_unlink`, `memory_thread`,
-`memory_store_batch`, `memory_link_batch`, and `graph_query`. It also publishes context,
+`memory_store_batch`, `memory_link_batch`, `memory_store_with_link`, `graph_query`,
+and `memory_batch` (up to 20 read-only calls in one request). It also publishes context,
 active-memory, schema, stats, and agent workflow guidance resources under
 `polypack://`.
 

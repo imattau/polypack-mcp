@@ -10,6 +10,9 @@ for this project: `{context}`. Your agent name: use the name you were given
 Before starting: `memory_recall(query="[task]", context="{context}", strict_context=true)`.
 Do not start a task someone else owns (`metadata.status == "claimed"`).
 
+To read several things at once (a task, its thread, related memories), use one
+`memory_batch(calls=[{{"tool": "memory_get", "arguments": {{"memory_id": <id>}}}}, ...])`.
+
 Claim (atomic): read the task with `memory_get`, then call `memory_update` with
 `expected_revision` set to the revision you read and a patch containing the
 FULL metadata object (patches REPLACE metadata, they do not merge) with

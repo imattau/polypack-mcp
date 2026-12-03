@@ -24,7 +24,8 @@ CLAUDE_HOOKS = json.dumps({"hooks": {"PermissionRequest": [{"matcher": "*", "hoo
 
 # Some agents cannot ask in background mode, so dispatched runs pre-approve just what the board needs:
 # reading tasks, updating them, adding linked replies and linking memories. Nothing that deletes.
-BOARD_TOOLS = ("memory_recall", "memory_get", "graph_query", "memory_update", "memory_store_with_link", "memory_link")
+BOARD_TOOLS = ("memory_recall", "memory_get", "graph_query", "memory_update", "memory_store_with_link", "memory_link",
+               "memory_batch")  # memory_batch only reads
 CODEX_LAUNCH = ["codex", "exec", "--json", "--sandbox", "workspace-write", "--skip-git-repo-check"]
 for _tool in BOARD_TOOLS:
     CODEX_LAUNCH += ["-c", f'mcp_servers.{SERVER_NAME}.tools.{_tool}.approval_mode="approve"']
@@ -79,14 +80,27 @@ SUPPORTED = {
 # Commands earlier releases saved to the dispatcher config. One still saved unchanged is upgraded when
 # loaded; anything edited by hand is left alone.
 _TERMINAL = ["xdg-terminal-exec", "--app-id=org.omarchy.agent", "-e"]
-_OLD_CODEX = [part for i, part in enumerate(CODEX_LAUNCH)
-              if "memory_link." not in part and not (part == "-c" and "memory_link." in CODEX_LAUNCH[i + 1])]
+
+
+def _without(argv: list[str], *tools: str) -> list[str]:
+    """A saved command as it was before these tools were pre-approved."""
+    def names(part: str) -> bool:
+        return any(f".{tool}." in part or f"({tool})" in part for tool in tools)
+    return [part for i, part in enumerate(argv)
+            if not names(part) and not (part == "-c" and names(argv[i + 1]))]
+
+
+_BEFORE_BATCH_AGY = json.dumps({"permissions": {"allow": [f"mcp({SERVER_NAME}/{t})"
+                                                          for t in BOARD_TOOLS if t != "memory_batch"]}})
 PREVIOUS = {
-    "codex": [_OLD_CODEX],
+    "codex": [_without(CODEX_LAUNCH, "memory_batch"), _without(CODEX_LAUNCH, "memory_batch", "memory_link")],
     "opencode": [_TERMINAL + ["opencode", "--prompt={prompt}"]],
-    "agy": [_TERMINAL + ["agy", "--prompt-interactive={prompt}"]],
+    "agy": [_TERMINAL + ["agy", "--prompt-interactive={prompt}"],
+            ["agy", "--settings", _BEFORE_BATCH_AGY, "--output-format", "stream-json", "--print={prompt}"]],
     "amp": [_TERMINAL + ["bash", "-c", 'printf "%s\\n" "$1" | exec amp', "amp", "{prompt}"]],
-    "copilot": [_TERMINAL + ["copilot", "--interactive={prompt}"]],
+    "copilot": [_TERMINAL + ["copilot", "--interactive={prompt}"],
+                ["copilot", *[p for p in COPILOT_ALLOW if "memory_batch" not in p], "--no-ask-user",
+                 "--output-format", "json", "--prompt={prompt}"]],
     "hermes": [_TERMINAL + ["env", "-u", "HERMES_SESSION_SOURCE", "hermes", "chat", "--tui", "--query={prompt}"]],
     "pi": [_TERMINAL + ["pi", "--", "{prompt}"]],
     "openclaw": [_TERMINAL + ["omarchy-launch-openclaw", "--tui", "--message", "{prompt}"]],

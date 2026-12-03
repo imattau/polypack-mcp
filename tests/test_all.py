@@ -25,6 +25,24 @@ def test_every_agent_answers_then_one_summarises(tmp_path):
     scenario(fn, tmp_path, planning=True, max_launches_per_hour=20, max_concurrent=3)
 
 
+def test_the_summary_reaches_the_question_while_an_agent_is_stuck(tmp_path):
+    async def fn(board, d, launcher):
+        d.config.agents = dict(AGENTS)
+        parent = await plans.ask_all(board, "what next?", ["a", "b"])
+        await d.cycle(now=1000)
+        first, second = sorted(await board.list_tasks("claimed"), key=lambda t: t["metadata"]["agent"])
+        await board.complete(first["id"], first["metadata"]["owner"], "one")
+        await board.block(second["id"], second["metadata"]["owner"], "no access")
+        await d.cycle(now=1010)
+        summary = (await board.list_tasks("claimed"))[0]
+        await board.complete(summary["id"], summary["metadata"]["owner"], "only a answered")
+        await d.cycle(now=1020)
+        assert (await board.get_task(parent["id"]))["metadata"]["status"] == "done"
+        note = (await board.thread(parent["id"]))[-1]["content"]
+        assert "only a answered" in note and "No answer from: b." in note
+    scenario(fn, tmp_path, planning=True, max_launches_per_hour=20, max_concurrent=3)
+
+
 def test_a_message_to_a_finished_task_sends_it_back_to_the_same_agent(tmp_path):
     async def fn(board, d, launcher):
         d.config.agents = dict(AGENTS)

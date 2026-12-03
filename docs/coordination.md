@@ -111,7 +111,7 @@ installed agent.
 
 `polypack-board new --all "<question>"` (`/all` in the board) makes a parent task that is never launched, one child
 pinned to each enabled agent, and a summary child that waits until each answer is done, cancelled or blocked. When
-all of them have finished, the parent finishes with the summary on its thread. Each child counts against the launch
+the summary is done, the parent finishes with it on its thread, naming any agent that did not answer. Each child counts against the launch
 limits, so five agents and the summary use six launches.
 
 ## Delivery, claims and restarts

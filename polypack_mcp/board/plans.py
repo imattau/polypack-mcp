@@ -135,7 +135,7 @@ def turn_order(task: dict, names: list[str]) -> list[str]:
 
 
 async def close_finished(board: Board) -> list[str]:
-    """Finish split tasks whose steps have all finished."""
+    """Finish split tasks whose steps have all finished, and questions whose summary is in."""
     tasks = {t["id"]: t for t in await board.list_tasks()}
     closed = []
     for task in tasks.values():
@@ -143,15 +143,21 @@ async def close_finished(board: Board) -> list[str]:
         if task["metadata"].get("status") != BLOCKED or not children:
             continue
         states = [tasks[c]["metadata"].get("status") if c in tasks else DONE for c in children]
-        if not all(s in FINISHED for s in states):
+        # A question is answered by its summary, even while an agent that was asked is still stuck.
+        summary = task["metadata"].get("summary")
+        summarised = summary in tasks and tasks[summary]["metadata"].get("status") == DONE
+        if not summarised and not all(s in FINISHED for s in states):
             continue
         await board._cas(task["id"], lambda m: {**m, "status": DONE})
         cancelled = states.count(CANCELLED)
         note = f"All {len(states)} steps finished" + (f" ({cancelled} cancelled)." if cancelled else ".")
-        if summary := task["metadata"].get("summary"):  # bring the summary to where the question was asked
+        if summary:  # bring the summary to where the question was asked
             results = [m for m in await board.thread(summary, max_depth=1) if m["metadata"].get("kind") == "result"]
             if results:
                 note = f"Summary of the answers:\n\n{results[-1]['content']}"
+        if missing := [tasks[c]["metadata"].get("agent") or c[:8] for c, state in zip(children, states)
+                       if summary and c != summary and c in tasks and state != DONE]:
+            note += f"\n\nNo answer from: {', '.join(missing)}."
         await board.reply(task["id"], "dispatcher", note)
         closed.append(task["id"])
     return closed
