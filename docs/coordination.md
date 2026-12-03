@@ -90,6 +90,14 @@ launches agents for open, **human-approved** tasks while under the concurrency a
   terminal and return at once; lease expiry decides when a task is abandoned. Set `track_exit` only if your launch
   command stays alive while the agent works.
 
+## Adding agents
+
+`polypack-board agents` lists the coding agents Omarchy manages that are installed. `agents add <name>` connects one
+to the polypack server and adds it to the dispatcher config; `agents remove <name>` and `agents ignore <name>` undo or
+silence the offer. Claude Code, Codex, OpenCode and Antigravity are supported. None is launched with a flag that skips
+its permission checks. The dispatcher reloads its config on change and sends one desktop notification per newly
+installed agent.
+
 ## Not done yet
 
 - Quota-aware routing from Omarchy's usage records (the record format is not documented in the manual).

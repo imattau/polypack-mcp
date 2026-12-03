@@ -19,7 +19,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Protocol
 
-from . import signing
+from . import agents, signing
 from .caller import DEFAULT_URL, BoardError, ConflictError, McpCaller, is_connection_failure, unwrap_error
 from .cli import KILL_FILE
 from .core import CANCELLED, CLAIMED, OPEN, PAUSED, Board, board_context
@@ -207,11 +207,34 @@ class Dispatcher:
         return stats
 
 
-async def serve(config: Config, once: bool = False) -> None:
+def reload_config(config: Config, path: Path, seen: float) -> tuple[Config, float]:
+    """Pick up edits (such as an added agent) without a restart; keep the old config if broken."""
+    try:
+        mtime = path.stat().st_mtime
+        if mtime == seen:
+            return config, seen
+        return Config.load(path), mtime
+    except (OSError, ValueError, TypeError, SystemExit) as exc:
+        print(f"config not reloaded: {exc}", file=sys.stderr, flush=True)
+        return config, seen
+
+
+def announce_agents(state_dir: Path = STATE_DIR) -> None:
+    """Tell the human once about each newly installed agent they could add."""
+    try:
+        for row in agents.new_offers(state_dir, agents.discover()):
+            subprocess.run(["notify-send", "--app-name=Polypack Board", f"{row['label']} can join the board",
+                            f"Open the Polypack Board and type /add {row['name']}"], timeout=10)
+    except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
+        print(f"agent check failed: {exc}", file=sys.stderr, flush=True)
+
+
+async def serve(config: Config, once: bool = False, path: Path | None = None) -> None:
     key = signing.load_key()
     if key is None and not config.allow_unapproved:
         raise SystemExit("no human signing key; run `polypack-board init-key` (or set allow_unapproved)")
     dispatcher: Dispatcher | None = None
+    seen, checked = 0.0, 0.0
     while True:
         try:
             async with McpCaller(config.url).open() as caller:
@@ -219,6 +242,12 @@ async def serve(config: Config, once: bool = False) -> None:
                     dispatcher = Dispatcher(config, caller, key)
                 dispatcher.caller = caller
                 while True:
+                    if path is not None:
+                        config, seen = reload_config(config, path, seen)
+                        dispatcher.config = config
+                    if not once and time.monotonic() - checked >= 60:
+                        checked = time.monotonic()
+                        await asyncio.to_thread(announce_agents)
                     try:
                         stats = await dispatcher.cycle()
                         if any(stats.values()):
@@ -243,7 +272,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--config", default=str(CONFIG_PATH)); p.add_argument("--once", action="store_true")
     args = p.parse_args(argv)
     try:
-        asyncio.run(serve(Config.load(Path(args.config)), args.once))
+        path = Path(args.config).expanduser()
+        asyncio.run(serve(Config.load(path), args.once, path))
     except KeyboardInterrupt:
         pass
     return 0

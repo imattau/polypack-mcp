@@ -6,11 +6,12 @@ import argparse
 import asyncio
 import json
 import os
+import subprocess
 import sys
 from pathlib import Path
 from typing import Any
 
-from . import signing
+from . import agents, signing
 from .caller import DEFAULT_URL, BoardError, McpCaller, is_connection_failure, unwrap_error
 from .core import Board, board_context
 from .protocol import PROTOCOL
@@ -47,6 +48,9 @@ def _parser() -> argparse.ArgumentParser:
     sub.add_parser("archive", help="move finished tasks to <context>/archive")
     sub.add_parser("protocol", help="print the agent protocol block for ~/.agents/AGENTS.md")
     sub.add_parser("init-key", help="create the human signing key")
+    ag = sub.add_parser("agents", help="list, add, remove or ignore the agents Omarchy manages")
+    ag.add_argument("action", nargs="?", choices=("list", "add", "remove", "ignore"), default="list")
+    ag.add_argument("name", nargs="?")
     sub.add_parser("kill", help="stop the dispatcher launching or running agents")
     sub.add_parser("unkill", help="clear the kill switch")
     return p
@@ -62,6 +66,27 @@ def _emit(args: argparse.Namespace, data: Any, text: str) -> None:
     print(json.dumps(data, indent=2) if args.json else text)
 
 
+def _agents(args: argparse.Namespace) -> int:
+    try:
+        if args.action != "list":
+            if not args.name:
+                raise ValueError(f"usage: polypack-board agents {args.action} <name>")
+            if args.action == "add":
+                agents.add(args.name, args.url)
+            else:
+                getattr(agents, args.action)(args.name)
+        rows = agents.discover()
+    except (ValueError, OSError, subprocess.TimeoutExpired) as exc:
+        print(f"error: {exc}", file=sys.stderr); return 1
+    lines = []
+    for r in rows:
+        state = ("enabled" if r["enabled"] else "unsupported" if not r["supported"]
+                 else "ignored" if r["ignored"] else "available")
+        lines.append(f"{r['name']:12} {state:12} {r['label']}")
+    _emit(args, rows, "\n".join(lines) or "(no agents installed)")
+    return 0
+
+
 async def _run(args: argparse.Namespace) -> int:
     context = args.context or board_context(args.project)
     cmd = args.cmd
@@ -70,6 +95,8 @@ async def _run(args: argparse.Namespace) -> int:
     if cmd == "init-key":
         existed = signing.DEFAULT_KEY_PATH.exists(); signing.load_key(create=True)
         print(f"{'Key already exists' if existed else 'Created'}: {signing.DEFAULT_KEY_PATH}"); return 0
+    if cmd == "agents":
+        return _agents(args)
     if cmd in ("kill", "unkill"):
         if cmd == "kill":
             KILL_FILE.parent.mkdir(parents=True, exist_ok=True); KILL_FILE.touch()
