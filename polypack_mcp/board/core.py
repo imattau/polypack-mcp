@@ -302,6 +302,36 @@ class Board:
                 continue  # someone updated it; it will be re-examined next cycle
         return changed
 
+    async def activity_times(self, tasks: list[dict]) -> None:
+        """Set `activeAt` on each task: when it was created, last claimed, replied to or steered."""
+        for task in tasks:
+            times = [task["createdAt"], task["metadata"].get("claimed_at", 0)]
+            for edge in await self._edges(task["id"]):
+                if edge["target"] == task["id"] and edge["type"] in ("RESPONDS_TO", "STEERS"):
+                    times.append((await self.get(edge["source"]))["createdAt"])
+            task["activeAt"] = max(times)
+
+    async def archive_task(self, task_id: str) -> int:
+        """Move a task, its thread and any steps to <context>/archive. Nothing is deleted."""
+        family = [await self.get_task(task_id)]
+        for child in family[0]["metadata"].get("children") or []:
+            family.append(await self.get_task(child))
+        if any(t["metadata"].get("status") == CLAIMED for t in family):
+            raise BoardError("an agent is working on it; pause or cancel it first")
+        moved = 0
+        for task in family:
+            if task["context"].endswith("/archive"):
+                continue
+            target = task["context"] + "/archive"
+            # The task goes first, guarded by its revision, so that a claim made meanwhile stops the archive.
+            await self.caller.call("memory_update", memory_id=task["id"], patch={"context": target},
+                                   expected_revision=task["revision"])
+            for item in await self.thread(task["id"], max_depth=20):
+                if item["id"] != task["id"]:
+                    await self.caller.call("memory_update", memory_id=item["id"], patch={"context": target})
+            moved += 1
+        return moved
+
     async def archive_finished(self, older_than_seconds: float = 86400, now: float | None = None) -> int:
         """Move old done/cancelled tasks out of the active context so listing stays under the 100 cap."""
         now = time.time() if now is None else now
@@ -309,7 +339,7 @@ class Board:
         for task in await self.list_tasks():
             if task["metadata"].get("status") not in FINISHED or now - task["createdAt"] < older_than_seconds:
                 continue
-            for item in await self.thread(task["id"]):
+            for item in await self.thread(task["id"], max_depth=20):
                 await self.caller.call("memory_update", memory_id=item["id"],
                                        patch={"context": self.context + "/archive"})
             moved += 1

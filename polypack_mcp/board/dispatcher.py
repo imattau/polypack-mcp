@@ -19,6 +19,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Protocol
+from urllib.parse import urlsplit
 
 from . import activity, agents, librarian, plans, routing, signing
 from .caller import DEFAULT_URL, BoardError, ConflictError, McpCaller, is_connection_failure, unwrap_error
@@ -382,12 +383,31 @@ def announce_agents(state_dir: Path = STATE_DIR) -> None:
         print(f"agent check failed: {exc}", file=sys.stderr, flush=True)
 
 
+async def wait_for_server(url: str, timeout: float = 60, interval: float = 0.5) -> bool:
+    """Wait for the server to accept connections: at login or on restart the dispatcher can start first."""
+    parts = urlsplit(url)
+    port = parts.port or (443 if parts.scheme == "https" else 80)
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            _, writer = await asyncio.wait_for(asyncio.open_connection(parts.hostname, port), 5)
+        except (OSError, asyncio.TimeoutError):
+            if time.monotonic() >= deadline:
+                return False
+            await asyncio.sleep(interval)
+            continue
+        writer.close()
+        return True
+
+
 async def serve(config: Config, once: bool = False, path: Path | None = None) -> None:
     key = signing.load_key()
     if key is None and not config.allow_unapproved:
         raise SystemExit("no human signing key; run `polypack-board init-key` (or set allow_unapproved)")
     dispatcher: Dispatcher | None = None
     seen, checked, refreshed = 0.0, 0.0, 0.0
+    if not await wait_for_server(config.url):
+        print(f"polypack-mcp is not answering at {config.url}; will keep trying", file=sys.stderr, flush=True)
     while True:
         try:
             async with McpCaller(config.url).open() as caller:

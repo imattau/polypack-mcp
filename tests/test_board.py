@@ -130,6 +130,23 @@ def test_archive_moves_finished_threads_out_of_the_active_context():
     run_board(scenario)
 
 
+def test_one_task_can_be_archived_with_its_thread():
+    async def scenario(board):
+        task, other = await board.create_task("old"), await board.create_task("other")
+        await board.claim(task["id"], "claude")
+        with pytest.raises(BoardError, match="working"):
+            await board.archive_task(task["id"])
+        reply = (await board.complete(task["id"], "claude", "ok"))["reply"]
+        listed = await board.list_tasks()
+        await board.activity_times(listed)
+        assert {t["id"]: t["activeAt"] for t in listed}[task["id"]] >= reply["createdAt"]
+        assert await board.archive_task(task["id"]) == 1
+        assert [t["id"] for t in await board.list_tasks()] == [other["id"]]
+        assert (await board.get(reply["id"]))["context"] == CTX + "/archive"
+        assert await board.archive_task(task["id"]) == 0
+    run_board(scenario)
+
+
 def test_durable_backend_matches_in_memory(tmp_path):
     polypack = pytest.importorskip("polypack")
     from polypack_mcp.backend import PolypackBackend

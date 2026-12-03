@@ -13,7 +13,8 @@ this package and use only the existing MCP tools: no server changes.
 | steer / control | episodic, linked `STEERS -> task`, written by the human CLI and HMAC-signed |
 
 Board context: `omarchy/<project>/board`. Finished tasks are moved to `.../board/archive` by `polypack-board archive`,
-because listing returns at most 100 tasks per context (the `memory_recall` cap).
+because listing returns at most 100 tasks per context (the `memory_recall` cap). One task can be moved, with its
+thread and steps, by `polypack-board archive <task>`. Nothing is deleted.
 
 Two behaviours the design depends on (both verified by the tests):
 
