@@ -19,6 +19,7 @@ This task is to be split between agents. Look at what it needs, but do not carry
 - If it is a single small step, simply do it and finish as usual.
 - Otherwise write the list of steps (2 to {limit}), in the order they must be done. Each step is
   handed to a different agent that has not seen your reasoning, so make it self-contained.
+  The human reads the list: start each step with a short title on its own line, then brief bullets.
   Store the list with `memory_store_with_link(content="Plan for approval", target_memory_id="{task}",
   relationship="RESPONDS_TO", memory_class="episodic", context="{context}",
   metadata={{"kind": "plan", "task_id": "{task}", "agent": "{owner}", "steps": ["...", "..."]}})`,

@@ -41,6 +41,9 @@ relationship="LEARNED_FROM", target_memory_id=<task id>)`, and link earlier work
 you found related with `memory_link(..., relationship="RELATES_TO")`. Skip this
 when there is nothing worth keeping.
 
+Write for the human: a result, block reason or reply leads with the answer, then short headed sections and
+bullets, no long paragraphs. Keep your working notes ("looking at...", acknowledgements) in replies, not in results.
+
 Finish with exactly one of (each stores a reply linked RESPONDS_TO the task and
 updates metadata.status): done (`result`), blocked (say what you need), or
 handoff (status `open`, owner removed, note what is done and what remains).
