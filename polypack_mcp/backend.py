@@ -50,6 +50,7 @@ class MemoryBackend(Protocol):
     def get(self, memory_id: str) -> dict[str, Any]: ...
     def update(self, memory_id: str, patch: dict[str, Any], **kwargs: Any) -> dict[str, Any]: ...
     def list_contexts(self) -> dict[str, Any]: ...
+    def list_memories(self, context: str, kind: str | None = None) -> dict[str, Any]: ...
     def delete(self, memory_id: str, **kwargs: Any) -> dict[str, Any]: ...
     def recall(self, query: str, **kwargs: Any) -> dict[str, Any]: ...
     def context(self, context: str, **kwargs: Any) -> dict[str, Any]: ...
@@ -117,6 +118,16 @@ class InMemoryBackend:
             else:
                 counts[memory.context] = counts.get(memory.context, 0) + 1
         return {"contexts": sorted(counts), "counts": counts, "unscopedCount": unscoped}
+
+    def _ids_in(self, context: str) -> list[str]:
+        return [memory.id for memory in self.memories.values() if memory.context == context]
+
+    def list_memories(self, context: str, kind: str | None = None) -> dict[str, Any]:
+        """Every memory in exactly this context, oldest first: nothing ranked and nothing cut off."""
+        items = [self.get(memory_id) for memory_id in self._ids_in(context)]
+        if kind is not None:
+            items = [item for item in items if item["metadata"].get("kind") == kind]
+        return {"items": sorted(items, key=lambda item: item["createdAt"])}
 
     def delete(self, memory_id: str, **kwargs: Any) -> dict[str, Any]:
         memory = self._get(memory_id)
@@ -610,6 +621,10 @@ class PolypackBackend(InMemoryBackend):
             else:
                 counts[context] = counts.get(context, 0) + 1
         return {"contexts": sorted(counts), "counts": counts, "unscopedCount": unscoped}
+
+    def _ids_in(self, context: str) -> list[str]:
+        return [memory_id for memory_id, node in list(self.graph._nodes.items())
+                if node.get("data", {}).get("context") == context]
 
     def delete(self, memory_id: str, **kwargs: Any) -> dict[str, Any]:
         self._node(memory_id)

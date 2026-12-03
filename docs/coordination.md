@@ -203,3 +203,8 @@ one agent. A single small step it simply does. Otherwise it writes up to 8 steps
 enabled agents in turn, passing over any that is out of usage; concurrency and hourly launch limits apply as for any
 task. The original task is done when its steps are. Messages sent to one agent (`/claude ...`) are never split. To
 have a plan redone, steer the task and `/resume` it.
+
+A permission request is recorded on the task's thread as the tool's name and the answer only. A request too long
+for a notification is written to a private file while you read it, and removed once you answer. A message that will
+not start an agent (paused, waiting on sub-tasks, unapproved) gets a note saying so. A cancelled step no longer holds
+up the steps after it.

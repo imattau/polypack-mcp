@@ -570,6 +570,14 @@ def create_server(backend: MemoryBackend | None = None, host: str = "127.0.0.1",
             return backend.list_contexts()
 
     @mcp.tool()
+    def memory_list(context: str, kind: str | None = None) -> dict:
+        """List every memory in exactly one context, oldest first, optionally only those whose
+        metadata.kind matches. Unlike memory_recall it ranks nothing and cuts nothing off.
+        """
+        with operation_lock.read():
+            return backend.list_memories(context, kind)
+
+    @mcp.tool()
     def memory_delete(memory_id: str, confirm: bool = False,
                       expected_revision: int | None = None) -> dict:
         """Permanently delete one memory and its graph edges.
@@ -747,14 +755,15 @@ def create_server(backend: MemoryBackend | None = None, host: str = "127.0.0.1",
             return backend.graph_query(operation, **args)
 
     readers = {tool.__name__: tool for tool in (memory_get, memory_recall, memory_thread, memory_context,
-                                                memory_list_contexts, graph_query)}
+                                                memory_list_contexts, memory_list, graph_query)}
 
     @mcp.tool()
     def memory_batch(calls: list[dict]) -> list[dict]:
         """Run several read-only memory calls in one request, to save round trips.
 
         Each item is {"tool": name, "arguments": {...}}, with name one of memory_get,
-        memory_recall, memory_thread, memory_context, memory_list_contexts, or
+        memory_recall, memory_thread, memory_context, memory_list_contexts,
+        memory_list, or
         graph_query (neighbors, schema or relationship_diagnostics only). At most 20.
         Nothing that writes or deletes can run here. Results come back in order as
         {"tool", "ok", "result"} or {"tool", "ok": false, "error"}; one failure does

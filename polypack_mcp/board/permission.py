@@ -62,11 +62,16 @@ def ask(request: dict, title: str, state_dir: Path, ask_user=notify, show=view,
         return False
     path = state_dir / "requests" / f"{os.getpid()}.txt"
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(text + "\n")
-    show(path)
-    left = max(1.0, deadline - time.monotonic())
-    return ask_user(title, "Allow the request you just viewed?", {"allow": "Allow once", "deny": "Deny"},
-                    left) == "allow"
+    path.touch(mode=0o600)
+    path.chmod(0o600)
+    try:  # the request may hold secrets: it is on disk only until the human has answered
+        path.write_text(text + "\n")
+        show(path)
+        left = max(1.0, deadline - time.monotonic())
+        return ask_user(title, "Allow the request you just viewed?", {"allow": "Allow once", "deny": "Deny"},
+                        left) == "allow"
+    finally:
+        path.unlink(missing_ok=True)
 
 
 def decision(allowed: bool) -> dict:
@@ -77,5 +82,6 @@ def decision(allowed: bool) -> dict:
 
 
 def summary(request: dict, allowed: bool) -> str:
-    text = clean(full_text(request)).replace("\n", " ")
-    return f"[permission] {'allowed' if allowed else 'denied'}: {text[:MAX_SHOWN]}"
+    """For the task's thread, which every agent reads: the tool's name only, never what it was asked to do."""
+    tool = clean(str(request.get("tool_name") or "tool")).replace("\n", " ")
+    return f"[permission] {'allowed' if allowed else 'denied'}: {tool[:80]}"

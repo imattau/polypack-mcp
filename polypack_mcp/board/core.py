@@ -16,11 +16,11 @@ from typing import Any, Callable
 from . import signing
 from .caller import BoardError, Caller, ConflictError
 
+LIST_LIMIT = 100  # memory_recall's hard cap per call
 OPEN, CLAIMED, BLOCKED, DONE, PAUSED, CANCELLED = "open", "claimed", "blocked", "done", "paused", "cancelled"
 STATUSES = (OPEN, CLAIMED, BLOCKED, DONE, PAUSED, CANCELLED)
 FINISHED = (DONE, CANCELLED)
 TASK_PREFIX = "[task] "
-LIST_LIMIT = 100  # memory_recall's hard cap per call
 BLANK_TASK = "New task: the instructions are the human's [steer] messages in this thread."
 TITLE_CHARS = 80
 
@@ -57,9 +57,8 @@ class Board:
         return task
 
     async def list_tasks(self, status: str | None = None, context: str | None = None) -> list[dict]:
-        result = await self.caller.call("memory_recall", query=TASK_PREFIX.strip(), context=context or self.context,
-                                        strict_context=True, limit=LIST_LIMIT)
-        tasks = [m for m in result["items"] if m["metadata"].get("kind") == "task"]
+        # Listed exactly: a task missing from here really is gone from the board.
+        tasks = (await self.caller.call("memory_list", context=context or self.context, kind="task"))["items"]
         if status:
             tasks = [t for t in tasks if t["metadata"].get("status") == status]
         tasks.sort(key=lambda t: (-int(t["metadata"].get("priority", 0)), t["createdAt"]))
@@ -215,7 +214,22 @@ class Board:
             await self.approve(task_id)
         elif author == "human" and self.key:
             await self._reopen(task_id)
+            if why := self._unheard(await self.get_task(task_id)):
+                await self.reply(task_id, "dispatcher", f"Your message is saved, but no agent will act on it yet: {why}")
         return note
+
+    def _unheard(self, task: dict) -> str:
+        """Why nobody will be started for a message on this task; "" if somebody will see it."""
+        meta = task["metadata"]
+        if task["context"].endswith("/archive"):
+            return "this task is archived. Restore it first."
+        if meta.get("status") == PAUSED:
+            return "this task is paused. /resume it."
+        if meta.get("status") == BLOCKED and meta.get("children"):
+            return "this task is waiting on its sub-tasks. Send the message to one of them."
+        if meta.get("status") != CLAIMED and not self.is_approved(task):
+            return "this task has not been approved. /approve it."
+        return ""
 
     async def _reopen(self, task_id: str) -> None:
         """A message to a task nobody will run again sends it back, preferably to the agent that had it."""

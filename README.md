@@ -166,7 +166,7 @@ polypack-mcp --store ./polypack-data
 ```
 
 The server exposes focused tools: `memory_store`, `memory_get`,
-`memory_update`, `memory_list_contexts`, `memory_delete`, `memory_recall`,
+`memory_update`, `memory_list_contexts`, `memory_list`, `memory_delete`, `memory_recall`,
 `memory_context`, `memory_feedback`, `memory_suppress`, `memory_supersede`,
 `memory_consolidate`, `memory_link`, `memory_unlink`, `memory_thread`,
 `memory_store_batch`, `memory_link_batch`, `memory_store_with_link`, `graph_query`,

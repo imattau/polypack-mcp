@@ -123,7 +123,8 @@ def waiting(task: dict, tasks: dict[str, dict]) -> bool:
         if other in tasks and tasks[other]["metadata"].get("status") not in (DONE, CANCELLED, BLOCKED):
             return True
     before = tasks.get(task["metadata"].get("after"))
-    return before is not None and before["metadata"].get("status") != DONE
+    # A cancelled step will never be done: the ones after it go ahead.
+    return before is not None and before["metadata"].get("status") not in FINISHED
 
 
 def turn_order(task: dict, names: list[str]) -> list[str]:

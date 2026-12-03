@@ -7,7 +7,7 @@ Several agents share one task board through the `polypack` MCP server. Context
 for this project: `{context}`. Your agent name: use the name you were given
 (for example `claude`, `codex`); never impersonate another agent or a human.
 
-Before starting: `memory_recall(query="[task]", context="{context}", strict_context=true)`.
+Before starting (skip this if you were told to answer independently): `memory_recall(query="[task]", context="{context}", strict_context=true)`.
 Do not start a task someone else owns (`metadata.status == "claimed"`).
 
 To read several things at once (a task, its thread, related memories), use one

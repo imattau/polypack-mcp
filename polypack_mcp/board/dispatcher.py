@@ -113,7 +113,12 @@ def build_prompt(context: str, task: dict, owner: str, steers: list[dict]) -> st
              f"Task id: {task['id']}", f"Task: {task['content']}",
              "Read the task thread first (graph_query neighbors, then memory_get each linked memory) for prior handoffs."]
     meta = task["metadata"]
-    if meta.get("parent"):
+    if meta.get("parent") and meta.get("after_all"):
+        lines.append(f"This summarises the answers to task {meta['parent']}. Read the answer tasks listed below.")
+    elif meta.get("parent") and not meta.get("step"):
+        lines.append(f"This is your own answer to a question asked of several agents (task {meta['parent']}). Answer "
+                     "independently: do not read that task's other sub-tasks, their threads or their results.")
+    elif meta.get("parent"):
         lines.append(f"This is step {meta.get('step')} of {meta.get('steps')} of task {meta['parent']}. Read that task's "
                      "thread, and the results of earlier steps (its PART_OF neighbors), then do only your step.")
     if steers:

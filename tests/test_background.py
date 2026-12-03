@@ -28,9 +28,10 @@ def test_long_requests_must_be_viewed_before_they_can_be_allowed(tmp_path):
     command = "echo ok\n" * 80 + "rm -rf ~"
     shown = []
     ask_user, seen = answers("view", "allow")
-    assert permission.ask(request(command), "t", tmp_path, ask_user, shown.append)
+    assert permission.ask(request(command), "t", tmp_path, ask_user,
+                          lambda path: shown.append((path, path.read_text())))
     assert "allow" not in seen[0][1]
-    assert "rm -rf ~" in shown[0].read_text()
+    assert "rm -rf ~" in shown[0][1] and not shown[0][0].exists()
     ask_user, _ = answers("allow")
     assert not permission.ask(request(command), "t", tmp_path, ask_user, shown.append)
 
@@ -115,3 +116,9 @@ def test_background_launcher_logs_output_and_passes_task(tmp_path):
     handle = subprocess_launcher(["sh", "-c", "echo $POLYPACK_BOARD_TASK"], None, {"POLYPACK_BOARD_TASK": "t1"}, log)
     handle.process.wait(timeout=10)
     assert log.read_text() == "t1\n" and handle.poll() == 0
+
+
+def test_the_thread_records_the_tool_but_never_its_arguments():
+    for allowed in (True, False):
+        note = permission.summary(request("curl -H 'Authorization: Bearer hunter2' x"), allowed)
+        assert "hunter2" not in note and "curl" not in note and "Bash" in note
