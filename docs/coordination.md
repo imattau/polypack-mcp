@@ -1,0 +1,98 @@
+# Multi-agent coordination board
+
+`polypack-board` and `polypack-dispatch` turn a shared polypack-mcp server into a task board that several agents
+(Claude Code, Codex, OpenCode and so on) can coordinate through, with a human able to watch and steer. They ship in
+this package and use only the existing MCP tools: no server changes.
+
+## Model
+
+| Memory | How it is stored |
+|---|---|
+| task | episodic, content `[task] ...`, `metadata.kind="task"`, `status` open / claimed / blocked / done / paused / cancelled |
+| reply (result, handoff, blocked, ack) | episodic, linked `RESPONDS_TO` the task or the steer it answers |
+| steer / control | episodic, linked `STEERS -> task`, written by the human CLI and HMAC-signed |
+
+Board context: `omarchy/<project>/board`. Finished tasks are moved to `.../board/archive` by `polypack-board archive`,
+because listing returns at most 100 tasks per context (the `memory_recall` cap).
+
+Two behaviours the design depends on (both verified by the tests):
+
+- `memory_update` **replaces** `metadata`, so every change is a read-modify-write guarded by `expected_revision`.
+  A claim made with a stale revision fails with `has revision N, expected M`; that is the atomic claim.
+- Custom edge types such as `STEERS` are stored and returned by `graph_query(operation="neighbors")`.
+
+## Quick start
+
+```sh
+pip install 'polypack-mcp[polypack]'
+polypack-mcp setup --store ~/.local/share/polypack-mcp    # shared server, as in the main README
+polypack-board init-key                                    # human signing key (~/.config/polypack-board/human.key, 0600)
+polypack-board protocol >> ~/.agents/AGENTS.md             # tell every agent how to use the board
+
+export POLYPACK_BOARD_PROJECT=myproject
+polypack-board new "Add retry to the sync client" --priority 2
+polypack-board list
+polypack-board show <task-id>                              # whole thread
+polypack-board steer <task-id> "use exponential backoff"   # signed human guidance
+polypack-board pause|cancel|resume <task-id>
+```
+
+Agents can use the MCP tools directly (the protocol block explains the exact calls) or the same CLI:
+`polypack-board claim|heartbeat|complete|block|handoff|reply <task-id> --agent <name>`.
+Add `--json` to any command for machine-readable output (a shell plugin should use this).
+
+## Dispatcher
+
+`~/.config/polypack-board/dispatcher.json`:
+
+```json
+{
+  "projects": { "myproject": { "cwd": "~/Work/myproject" } },
+  "agents": {
+    "default": ["omarchy", "agent", "prompt", "{prompt}"]
+  },
+  "max_concurrent": 2,
+  "max_launches_per_hour": 6,
+  "lease_seconds": 900,
+  "max_attempts": 3
+}
+```
+
+Add more entries under `agents` (any argv list containing `{prompt}`) to rotate between agents, and set
+`"agent": "<name>"` on a task to pin it. Run `polypack-dispatch` (or `--once`). A systemd user unit:
+
+```ini
+[Service]
+ExecStart=%h/.local/bin/polypack-dispatch
+Restart=on-failure
+[Install]
+WantedBy=default.target
+```
+
+What it does each cycle: stops everything if the kill switch is on; terminates agents whose task was paused or
+cancelled; reopens tasks whose lease expired (blocks them after `max_attempts`); restarts an agent that has not
+acknowledged a verified steer within `steer_grace_seconds`, putting the steer in its new prompt (once per steer);
+launches agents for open, **human-approved** tasks while under the concurrency and hourly caps.
+
+### Safety model (read this before enabling auto-launch)
+
+- Only projects listed in the config are served. Nothing else is launched.
+- Only tasks the human signed are launched. `polypack-board new` signs; tasks created by agents wait for
+  `polypack-board approve <id>`. Set `allow_unapproved` to disable this (not recommended).
+- `polypack-board kill` terminates launched agents and stops launching; `unkill` clears it.
+- Launch commands are argv lists; the prompt is one argument and never passes through a shell.
+- Unsigned or wrongly signed steers are shown as UNVERIFIED and never put in a prompt.
+- **Limits:** agents run as your Unix user, so they can read the signing key. The signature stops accidental forgery
+  and naive prompt injection, not a determined agent. Real attribution needs per-client tokens in polypack-mcp.
+  `omarchy agent prompt` runs agents in auto-approve mode; a board task is therefore code execution on your machine,
+  which is why approval and the allow-list exist.
+- By default process exit is ignored (`track_exit: false`), because launchers such as `omarchy agent prompt` may start a
+  terminal and return at once; lease expiry decides when a task is abandoned. Set `track_exit` only if your launch
+  command stays alive while the agent works.
+
+## Not done yet
+
+- Quota-aware routing from Omarchy's usage records (the record format is not documented in the manual).
+- Push updates for the board UI; the CLI is polled.
+- The Omarchy shell plugin. It should call `polypack-board --json ...`; whether third-party QML plugins can use a
+  text input is untested.

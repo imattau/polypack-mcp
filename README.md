@@ -246,6 +246,7 @@ discovery, memory storage, recall, and resource reads.
 
 ## Documentation
 
+- [Multi-agent coordination board](docs/coordination.md) (`polypack-board`, `polypack-dispatch`)
 - [Getting started](docs/getting-started.md)
 - [Operations and configuration](docs/operations.md)
 - [Troubleshooting](docs/troubleshooting.md)

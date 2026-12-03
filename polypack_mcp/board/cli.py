@@ -1,0 +1,133 @@
+"""polypack-board: command-line front end for humans, agents and the shell plugin."""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+import os
+import sys
+from pathlib import Path
+from typing import Any
+
+from . import signing
+from .caller import DEFAULT_URL, BoardError, McpCaller, is_connection_failure, unwrap_error
+from .core import Board, board_context
+from .protocol import PROTOCOL
+
+KILL_FILE = Path(os.environ.get("POLYPACK_BOARD_KILL_FILE", "~/.local/state/polypack-board/PAUSE")).expanduser()
+
+
+def _parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="polypack-board", description="Shared task board for coordinating agents")
+    p.add_argument("--url", default=os.environ.get("POLYPACK_BOARD_URL", DEFAULT_URL))
+    p.add_argument("--project", default=os.environ.get("POLYPACK_BOARD_PROJECT", "default"))
+    p.add_argument("--context", help="override the board context (default omarchy/<project>/board)")
+    p.add_argument("--json", action="store_true", help="machine-readable output")
+    sub = p.add_subparsers(dest="cmd", required=True)
+
+    n = sub.add_parser("new", help="create a task"); n.add_argument("text")
+    n.add_argument("--priority", type=int, default=0); n.add_argument("--agent")
+    ls = sub.add_parser("list", help="list tasks"); ls.add_argument("--status")
+    for name in ("show",):
+        s = sub.add_parser(name, help="task with its full thread"); s.add_argument("task_id")
+    for name in ("claim", "heartbeat"):
+        s = sub.add_parser(name); s.add_argument("task_id"); s.add_argument("--agent", required=True)
+        s.add_argument("--lease", type=int, default=900, help="lease seconds")
+    for name, arg in (("complete", "summary"), ("block", "reason"), ("handoff", "note")):
+        s = sub.add_parser(name); s.add_argument("task_id"); s.add_argument(arg); s.add_argument("--agent", required=True)
+    r = sub.add_parser("reply"); r.add_argument("task_id"); r.add_argument("text"); r.add_argument("--agent", required=True)
+    r.add_argument("--to", help="steer id being acknowledged")
+    st = sub.add_parser("steer", help="human guidance for a task"); st.add_argument("task_id"); st.add_argument("text")
+    for name in ("pause", "cancel", "resume"):
+        c = sub.add_parser(name); c.add_argument("task_id")
+    ap = sub.add_parser("approve", help="sign off an agent-created task so it may be dispatched"); ap.add_argument("task_id")
+    pend = sub.add_parser("pending", help="unacknowledged steers for a task"); pend.add_argument("task_id")
+    sub.add_parser("archive", help="move finished tasks to <context>/archive")
+    sub.add_parser("protocol", help="print the agent protocol block for ~/.agents/AGENTS.md")
+    sub.add_parser("init-key", help="create the human signing key")
+    sub.add_parser("kill", help="stop the dispatcher launching or running agents")
+    sub.add_parser("unkill", help="clear the kill switch")
+    return p
+
+
+def _task_line(t: dict) -> str:
+    m = t["metadata"]
+    extra = f" owner={m['owner']}" if m.get("owner") else ""
+    return f"{t['id'][:8]}  {m.get('status', '?'):9} p{m.get('priority', 0)}{extra}  {t['content'][7:80]}"
+
+
+def _emit(args: argparse.Namespace, data: Any, text: str) -> None:
+    print(json.dumps(data, indent=2) if args.json else text)
+
+
+async def _run(args: argparse.Namespace) -> int:
+    context = args.context or board_context(args.project)
+    cmd = args.cmd
+    if cmd == "protocol":
+        print(PROTOCOL.format(context=context)); return 0
+    if cmd == "init-key":
+        existed = signing.DEFAULT_KEY_PATH.exists(); signing.load_key(create=True)
+        print(f"{'Key already exists' if existed else 'Created'}: {signing.DEFAULT_KEY_PATH}"); return 0
+    if cmd in ("kill", "unkill"):
+        if cmd == "kill":
+            KILL_FILE.parent.mkdir(parents=True, exist_ok=True); KILL_FILE.touch()
+        else:
+            KILL_FILE.unlink(missing_ok=True)
+        print(f"kill switch {'ON' if cmd == 'kill' else 'off'} ({KILL_FILE})"); return 0
+
+    human = cmd in ("new", "approve", "steer", "pause", "cancel", "resume", "show", "list", "pending")
+    key = signing.load_key(create=cmd in ("new", "approve", "steer", "pause", "cancel", "resume")) if human else None
+    async with McpCaller(args.url).open() as caller:
+        board = Board(caller, context, key)
+        if cmd == "new":
+            t = await board.create_task(args.text, priority=args.priority, agent=args.agent)
+            if key:
+                t = await board.approve(t["id"])
+            _emit(args, t, t["id"])
+        elif cmd == "list":
+            tasks = await board.list_tasks(args.status)
+            _emit(args, tasks, "\n".join(_task_line(t) for t in tasks) or "(no tasks)")
+        elif cmd == "show":
+            items = await board.thread(args.task_id)
+            lines = [f"{i['metadata'].get('kind', '?'):8} {i['metadata'].get('agent') or i['metadata'].get('author', ''):8} "
+                     f"{'[verified]' if i.get('verified') else ''} {i['content']}" for i in items]
+            _emit(args, items, "\n".join(lines))
+        elif cmd in ("claim", "heartbeat"):
+            t = await getattr(board, cmd)(args.task_id, args.agent, args.lease)
+            _emit(args, t, f"{cmd} ok: {t['id']} lease_until={t['metadata'].get('lease_until')}")
+        elif cmd in ("complete", "block", "handoff"):
+            res = await getattr(board, cmd)(args.task_id, args.agent, getattr(args, {"complete": "summary", "block": "reason", "handoff": "note"}[cmd]))
+            _emit(args, res, f"{cmd} ok: {args.task_id}")
+        elif cmd == "reply":
+            r = await board.reply(args.task_id, args.agent, args.text, args.to); _emit(args, r, r["id"])
+        elif cmd == "approve":
+            t = await board.approve(args.task_id); _emit(args, t, f"approved {t['id']}")
+        elif cmd == "steer":
+            s = await board.steer(args.task_id, args.text); _emit(args, s, s["id"])
+        elif cmd in ("pause", "cancel", "resume"):
+            s = await board.control(args.task_id, cmd); _emit(args, s, f"{cmd} ok: {args.task_id}")
+        elif cmd == "pending":
+            p = await board.pending_steers(args.task_id)
+            _emit(args, p, "\n".join(f"{s['id']}  {'verified' if s['verified'] else 'UNVERIFIED'}  {s['content']}" for s in p) or "(none)")
+        elif cmd == "archive":
+            n = await board.archive_finished(); _emit(args, {"archived": n}, f"archived {n} task(s)")
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = _parser().parse_args(argv)
+    try:
+        return asyncio.run(_run(args))
+    except BaseException as exc:  # the MCP client raises exception groups; show the real cause
+        if not is_connection_failure(exc):
+            raise
+        err = unwrap_error(exc)
+        if isinstance(err, BoardError):
+            print(f"error: {err}", file=sys.stderr); return 1
+        print(f"error: cannot reach polypack-mcp at {args.url}: {type(err).__name__}: {err}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
