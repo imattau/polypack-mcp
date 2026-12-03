@@ -24,6 +24,13 @@ MAX_BATCH = 20
 READ_OPERATIONS = ("neighbors", "schema", "relationship_diagnostics")
 
 
+def _compact(result: dict) -> dict:
+    """Only what is needed to read a memory: no scores, activation or provenance."""
+    return {"items": [{"id": m["id"], "date": time.strftime("%Y-%m-%d", time.localtime(m["createdAt"])),
+                       "class": m["class"], "kind": m["metadata"].get("kind"), "content": m["content"]}
+                      for m in result["items"]]}
+
+
 class ReadWriteLock:
     """Allow concurrent reads while keeping graph mutations exclusive."""
 
@@ -595,7 +602,7 @@ def create_server(backend: MemoryBackend | None = None, host: str = "127.0.0.1",
                       strict_context: bool = False, include_neighbors: bool = False,
                       edge_types: list[str] | None = None, depth: int = 1,
                       neighbor_limit: int = 1,
-                      token_budget: int | None = None) -> dict:
+                      token_budget: int | None = None, compact: bool = False) -> dict:
         """Search memories by text, context, activation, and confidence.
 
         Use this for a targeted question. Use memory_context to assemble working
@@ -605,7 +612,8 @@ def create_server(backend: MemoryBackend | None = None, host: str = "127.0.0.1",
         neighbor_limit bounds hydrated neighbors; limit remains the total result
         count. depth is silently clamped to at most 3 hops regardless of the value
         passed; metadata reports the depth actually applied. Metadata also reports
-        when additional neighbors were available.
+        when additional neighbors were available. compact=true returns only each
+        memory's id, date, class, kind and content, which uses far less context.
         """
         if token_budget is not None and token_budget <= 0:
             raise ValueError("token_budget must be greater than zero")
@@ -621,7 +629,7 @@ def create_server(backend: MemoryBackend | None = None, host: str = "127.0.0.1",
         if include_neighbors:
             result["metadata"]["depthRequested"] = depth
             result["metadata"]["depthApplied"] = applied_depth
-        return result
+        return _compact(result) if compact else result
 
     @mcp.tool()
     def memory_thread(start_id: str, max_depth: int = 10) -> dict:
@@ -637,17 +645,19 @@ def create_server(backend: MemoryBackend | None = None, host: str = "127.0.0.1",
 
     @mcp.tool()
     def memory_context(context: str, limit: int = 10, token_budget: int | None = None,
-                       strict_context: bool = False) -> dict:
+                       strict_context: bool = False, compact: bool = False) -> dict:
         """Return a working-memory set selected by activation and estimated-token budget.
 
         token_budget is an estimated-token budget. Each returned memory fits wholly
-        within the remaining budget; budgets must be greater than zero.
+        within the remaining budget; budgets must be greater than zero. compact=true
+        returns only id, date, class, kind and content.
         """
         if token_budget is not None and token_budget <= 0:
             raise ValueError("token_budget must be greater than zero")
         with operation_lock.read():
-            return backend.context(context, limit=max(1, min(limit, 100)), token_budget=token_budget,
-                                   strict_context=strict_context)
+            result = backend.context(context, limit=max(1, min(limit, 100)), token_budget=token_budget,
+                                     strict_context=strict_context)
+        return _compact(result) if compact else result
 
     @mcp.tool()
     def memory_feedback(memory_id: str, useful: bool, agent_id: str = "default") -> dict:

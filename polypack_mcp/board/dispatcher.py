@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Any, Callable, Protocol
 from urllib.parse import urlsplit
 
-from . import activity, agents, librarian, permission, plans, routing, signing, skill
+from . import activity, agents, briefing, librarian, permission, plans, routing, signing, skill, tokens
 from .caller import DEFAULT_URL, BoardError, ConflictError, McpCaller, is_connection_failure, unwrap_error
 from .cli import KILL_FILE
 from .core import BLOCKED, CANCELLED, CLAIMED, OPEN, PAUSED, Board, board_context, DONE
@@ -50,6 +50,7 @@ class Config:
     allow_unapproved: bool = False
     routing: str = "pace"  # or "rotate"
     track_exit: bool = False  # True only if the launch command stays alive while the agent works
+    briefing: bool = True  # put the task's thread and related saved records in each launch prompt
     planning: bool = False  # split each new task into steps (approved by the human) shared out in turn
     librarian_hours: float = 0  # check the store this often and run a librarian task if needed; 0 is off
 
@@ -108,11 +109,12 @@ def subprocess_launcher(argv: list[str], cwd: str | None, env: dict[str, str] | 
     return process if is_windowed(argv) else _Group(process)
 
 
-def build_prompt(context: str, task: dict, owner: str, steers: list[dict]) -> str:
+def build_prompt(context: str, task: dict, owner: str, steers: list[dict], brief: str = "") -> str:
     lines = [PROTOCOL.format(context=context), "",
              f"You are `{owner}`. The dispatcher has already claimed this task for you "
              f"(lease {task['metadata'].get('lease_until')}); refresh it, do not re-claim.",
              f"Task id: {task['id']}", f"Task: {task['content']}",
+             "The briefing below has this task's recent thread; fetch more only if you need it." if brief else
              "Read the task thread first (graph_query neighbors, then memory_get each linked memory) for prior handoffs."]
     meta = task["metadata"]
     if meta.get("parent") and meta.get("after_all"):
@@ -126,6 +128,8 @@ def build_prompt(context: str, task: dict, owner: str, steers: list[dict]) -> st
     if steers:
         lines.append("Human steers waiting for you (acknowledge each):")
         lines += [f"- {s['id']}: {s['content']}" for s in steers]
+    if brief:
+        lines += ["", brief]
     return "\n".join(lines)
 
 
@@ -160,6 +164,7 @@ class Dispatcher:
         self.router = router
         self.waiting_for_usage: set[str] = set()  # tasks already told that every agent is full
         self.rotation = 0
+        self.measuring: dict[str, tuple[Handle, Path, dict]] = {}  # runs whose token use is still to be read
         self.delivered: set[str] = set()  # steers already put in a prompt; never restart twice for one
         self.log_path = self.state_dir / "dispatcher.log"
         self.launch_path = self.state_dir / "launches.json"
@@ -291,9 +296,22 @@ class Dispatcher:
             self.state_dir.mkdir(parents=True, exist_ok=True)
             path.write_text(json.dumps(now_seen))
 
+    def _measure(self, task_id: str, ended: bool = False) -> None:
+        """Note what a finished background run used, if its output says."""
+        entry = self.measuring.get(task_id)
+        if entry is None or not (ended or entry[0].poll() is not None):
+            return
+        handle, log, row = self.measuring.pop(task_id)
+        if used := tokens.read(log):
+            self.state_dir.mkdir(parents=True, exist_ok=True)
+            with open(self.state_dir / "tokens.jsonl", "a") as fh:
+                fh.write(json.dumps({**row, **used}) + "\n")
+
     async def cycle(self, now: float | None = None) -> dict[str, int]:
         now = time.time() if now is None else now
         stats = {"launched": 0, "terminated": 0, "expired": 0}
+        for task_id in list(self.measuring):
+            self._measure(task_id)
         if self.kill_file.exists():
             if self.running:
                 stats["terminated"] = len(self.running)
@@ -398,7 +416,13 @@ class Dispatcher:
                 template = self.config.agents[agent]
                 steers = [s for s in await board.pending_steers(task["id"]) if s["verified"]]
                 self.delivered.update(s["id"] for s in steers)
-                prompt = build_prompt(board.context, task, owner, steers)
+                brief = ""
+                if self.config.briefing and not task["metadata"].get(librarian.NAME):
+                    try:
+                        brief = await briefing.build(board, task)
+                    except BoardError as exc:  # an agent can still work without one
+                        self.log("briefing_failed", task=task["id"], error=str(exc))
+                prompt = build_prompt(board.context, task, owner, steers, brief)
                 if self.config.planning and plans.needs_plan(task):
                     prompt += "\n\n" + plans.INSTRUCTIONS.format(limit=plans.MAX_STEPS, task=task["id"],
                                                                  context=board.context, owner=owner)
@@ -411,6 +435,7 @@ class Dispatcher:
                            "POLYPACK_BOARD_AGENT": agent, "POLYPACK_BOARD_URL": self.config.url}
                     log = None if is_windowed(argv) else activity.log_path(self.state_dir, task["id"])
                     (self.state_dir / "waiting" / task["id"]).unlink(missing_ok=True)
+                    self._measure(task["id"], ended=True)  # before its log is overwritten
                     handle = self.launcher(argv, cwd, env, log)
                 except OSError as exc:
                     await board.expire_leases(now, self.config.max_attempts, force=frozenset({task["id"]}))
@@ -418,6 +443,9 @@ class Dispatcher:
                     continue
                 self.running[task["id"]] = Running(handle, project, task["id"], owner, now, not is_windowed(argv))
                 self._record_launch(now)
+                if log is not None:
+                    self.measuring[task["id"]] = (handle, log, {"ts": now, "task": task["id"], "agent": agent,
+                                                                "briefing": len(brief)})
                 slots -= 1; budget -= 1; stats["launched"] += 1
                 self.log("launched", task=task["id"], agent=agent, project=project, reason=why)
                 if why:

@@ -213,3 +213,11 @@ Permission requests are sent as bare critical `notify-send` alerts so that Do No
 dispatcher also announces (quietly, so Do Not Disturb applies) a task that becomes blocked and a finished task you
 wrote. `polypack-board usage` lists agents in launch order with the reason for any that are unmeasured or skipped.
 `polypack-board skill install` gives agents a short skill with the board commands; `skill remove` deletes it.
+
+## Briefings and context use
+
+Each background launch carries a briefing of about a thousand tokens at most: the task's recent thread and up to
+five saved records close to it, each with its id and date. It is marked as records to check, not instructions.
+An answer to `--all` only sees records written before the question. Turn it off with
+`polypack-board settings briefing off`. `memory_recall` and `memory_context` take `compact=true`.
+`polypack-board tokens` averages what runs used, with and without a briefing, for agents that report it.

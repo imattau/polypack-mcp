@@ -13,7 +13,7 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
-from . import activity, agents, permission, plans, routing, settings, signing, skill
+from . import activity, agents, permission, plans, routing, settings, signing, skill, tokens
 from .caller import DEFAULT_URL, BoardError, McpCaller, is_connection_failure, unwrap_error
 from .core import Board, board_context
 from .protocol import PROTOCOL
@@ -72,6 +72,7 @@ def _parser() -> argparse.ArgumentParser:
     act = sub.add_parser("activity", help="latest output of a task's background agent"); act.add_argument("task_id")
     sub.add_parser("permission-hook", help="Claude Code hook: ask about a permission request on the desktop")
     sub.add_parser("usage", help="how each enabled agent is ranked right now")
+    sub.add_parser("tokens", help="average tokens per background run, with and without a briefing")
     sub.add_parser("kill", help="stop the dispatcher launching or running agents")
     sub.add_parser("unkill", help="clear the kill switch")
     return p
@@ -141,6 +142,15 @@ async def _run(args: argparse.Namespace) -> int:
     cmd = args.cmd
     if cmd == "protocol":
         print(PROTOCOL.format(context=context)); return 0
+    if cmd == "tokens":
+        rows = tokens.summary(STATE_DIR / "tokens.jsonl")
+        _emit(args, rows, "\n".join(
+            [f"{'agent':10} {'briefed':8} {'runs':>4} {'new input':>10} {'cached':>10} {'output':>8}"] +
+            [f"{r['agent']:10} {'yes' if r['briefed'] else 'no':8} {r['runs']:>4} {r['fresh']:>10} "
+             f"{r['cached']:>10} {r['output']:>8}" for r in rows]
+            + ["Averages per run. Tasks differ, so compare many runs before drawing a conclusion."])
+              if rows else "No runs measured yet.")
+        return 0
     if cmd == "skill":
         rows = {"install": skill.install, "remove": skill.remove, "status": skill.status}[args.action]()
         _emit(args, rows, "\n".join(f"{state:14} {path}" for path, state in rows.items()))

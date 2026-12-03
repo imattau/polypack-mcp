@@ -17,7 +17,7 @@ DEFAULT_STORE = "~/.local/share/polypack-mcp"
 LIMITS = {"max_concurrent": (1, 8), "max_launches_per_hour": (1, 60)}
 DEFAULTS = {"routing": "pace", "max_concurrent": 2, "max_launches_per_hour": 6, "launch_limit": True,
             "librarian_hours": 0,
-            "planning": False}
+            "planning": False, "briefing": True}
 
 
 def _systemctl(run, *args: str) -> str:
@@ -83,7 +83,7 @@ def show(run=subprocess.run) -> dict:
 
 
 def change(key: str, value: str, run=subprocess.run, has_key: bool = True) -> None:
-    if key in ("semantic", "librarian", "planning", "launch_limit") and value not in ("on", "off"):
+    if key in ("semantic", "librarian", "planning", "launch_limit", "briefing") and value not in ("on", "off"):
         raise ValueError(f"{key} must be on or off")
     if key == "semantic":
         set_semantic(value == "on", run)
@@ -98,7 +98,7 @@ def change(key: str, value: str, run=subprocess.run, has_key: bool = True) -> No
         if not (value.isdigit() and low <= int(value) <= high):
             raise ValueError(f"{key} must be between {low} and {high}")
         data[key] = int(value)
-    elif key in ("planning", "launch_limit"):
+    elif key in ("planning", "launch_limit", "briefing"):
         data[key] = value == "on"
     elif key == "librarian":
         if value == "on" and not has_key:
