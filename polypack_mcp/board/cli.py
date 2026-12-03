@@ -11,11 +11,12 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from . import agents, signing
+from . import activity, agents, permission, signing
 from .caller import DEFAULT_URL, BoardError, McpCaller, is_connection_failure, unwrap_error
 from .core import Board, board_context
 from .protocol import PROTOCOL
 
+STATE_DIR = Path(os.environ.get("POLYPACK_BOARD_STATE", "~/.local/state/polypack-board")).expanduser()
 KILL_FILE = Path(os.environ.get("POLYPACK_BOARD_KILL_FILE", "~/.local/state/polypack-board/PAUSE")).expanduser()
 
 
@@ -51,6 +52,8 @@ def _parser() -> argparse.ArgumentParser:
     ag = sub.add_parser("agents", help="list, add, remove or ignore the agents Omarchy manages")
     ag.add_argument("action", nargs="?", choices=("list", "add", "remove", "ignore"), default="list")
     ag.add_argument("name", nargs="?")
+    act = sub.add_parser("activity", help="latest output of a task's background agent"); act.add_argument("task_id")
+    sub.add_parser("permission-hook", help="Claude Code hook: ask about a permission request on the desktop")
     sub.add_parser("kill", help="stop the dispatcher launching or running agents")
     sub.add_parser("unkill", help="clear the kill switch")
     return p
@@ -64,6 +67,33 @@ def _task_line(t: dict) -> str:
 
 def _emit(args: argparse.Namespace, data: Any, text: str) -> None:
     print(json.dumps(data, indent=2) if args.json else text)
+
+
+async def _permission_hook(args: argparse.Namespace) -> int:
+    task = os.environ.get("POLYPACK_BOARD_TASK", "")
+    request, allowed = {}, False
+    marker = STATE_DIR / "waiting" / task if task else None
+    try:
+        request = json.loads(sys.stdin.read())
+        if marker:
+            marker.parent.mkdir(parents=True, exist_ok=True); marker.touch()
+        title = f"{os.environ.get('POLYPACK_BOARD_AGENT', 'An agent')} asks permission (task {task[:8] or '?'})"
+        allowed = await asyncio.to_thread(permission.ask, request, title, STATE_DIR)
+    except Exception as exc:  # any failure means "no"
+        print(f"permission request failed: {exc}", file=sys.stderr)
+    finally:
+        if marker:
+            marker.unlink(missing_ok=True)
+    print(json.dumps(permission.decision(allowed)), flush=True)
+    if task:  # best effort: record it in the task thread
+        try:
+            async with McpCaller(args.url).open() as caller:
+                await Board(caller, args.context or board_context(args.project), None).reply(
+                    task, "permission-log", permission.summary(request, allowed))
+        except BaseException as exc:
+            if not is_connection_failure(exc):
+                raise
+    return 0
 
 
 def _agents(args: argparse.Namespace) -> int:
@@ -97,6 +127,14 @@ async def _run(args: argparse.Namespace) -> int:
         print(f"{'Key already exists' if existed else 'Created'}: {signing.DEFAULT_KEY_PATH}"); return 0
     if cmd == "agents":
         return _agents(args)
+    if cmd == "permission-hook":
+        return await _permission_hook(args)
+    if cmd == "activity":
+        try:
+            lines = activity.tail(STATE_DIR, args.task_id)
+        except ValueError as exc:
+            print(f"error: {exc}", file=sys.stderr); return 1
+        _emit(args, lines, "\n".join(lines) or "(no background activity)"); return 0
     if cmd in ("kill", "unkill"):
         if cmd == "kill":
             KILL_FILE.parent.mkdir(parents=True, exist_ok=True); KILL_FILE.touch()

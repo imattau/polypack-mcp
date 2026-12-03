@@ -12,6 +12,7 @@ import argparse
 import asyncio
 import json
 import os
+import signal
 import subprocess
 import sys
 import time
@@ -19,7 +20,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Protocol
 
-from . import agents, signing
+from . import activity, agents, signing
 from .caller import DEFAULT_URL, BoardError, ConflictError, McpCaller, is_connection_failure, unwrap_error
 from .cli import KILL_FILE
 from .core import CANCELLED, CLAIMED, OPEN, PAUSED, Board, board_context
@@ -59,12 +60,43 @@ class Handle(Protocol):
     def terminate(self) -> None: ...
 
 
-Launcher = Callable[[list[str], str | None], Handle]
+Launcher = Callable[..., Handle]
 
 
-def subprocess_launcher(argv: list[str], cwd: str | None) -> Handle:
-    return subprocess.Popen(argv, cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                            stderr=subprocess.DEVNULL, start_new_session=True)
+class _Group:
+    """A background agent and everything it started."""
+
+    def __init__(self, process: subprocess.Popen) -> None:
+        self.process = process
+
+    def poll(self) -> int | None:
+        return self.process.poll()
+
+    def terminate(self) -> None:
+        try:
+            os.killpg(self.process.pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+
+
+def is_windowed(argv: list[str]) -> bool:
+    return Path(argv[0]).name == "xdg-terminal-exec"
+
+
+def subprocess_launcher(argv: list[str], cwd: str | None, env: dict[str, str] | None = None,
+                        log: Path | None = None) -> Handle:
+    out: Any = subprocess.DEVNULL
+    if log is not None:
+        log.parent.mkdir(parents=True, exist_ok=True)
+        out = open(os.open(log, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "wb")
+    try:
+        process = subprocess.Popen(argv, cwd=cwd, stdin=subprocess.DEVNULL, stdout=out,
+                                   stderr=out if log is None else subprocess.STDOUT, start_new_session=True,
+                                   env={**os.environ, **(env or {})})
+    finally:
+        if log is not None:
+            out.close()
+    return process if is_windowed(argv) else _Group(process)
 
 
 def build_prompt(context: str, task: dict, owner: str, steers: list[dict]) -> str:
@@ -86,6 +118,7 @@ class Running:
     task_id: str
     owner: str
     started: float
+    background: bool = False
 
 
 class Dispatcher:
@@ -146,9 +179,16 @@ class Dispatcher:
         # 1. reconcile processes we started against the board
         for task_id, run in list(self.running.items()):
             board = boards[run.project]
+            waiting = self.state_dir / "waiting" / task_id
+            if waiting.exists() and run.handle.poll() is None:  # a human is being asked: keep the claim
+                try:
+                    await board.heartbeat(task_id, run.owner, self.config.lease_seconds, now)
+                except (ConflictError, BoardError):
+                    pass
             task = await board.get_task(task_id)
             status = task["metadata"].get("status")
-            exited = self.config.track_exit and run.handle.poll() is not None
+            # A background agent's exit always counts; a window may hand off and return at once.
+            exited = (self.config.track_exit or run.background) and run.handle.poll() is not None
             if status in (PAUSED, CANCELLED):
                 run.handle.terminate(); stats["terminated"] += 1
                 self.log("terminated", task=task_id, reason=status); del self.running[task_id]
@@ -195,12 +235,16 @@ class Dispatcher:
                 argv = [part.replace("{prompt}", prompt) for part in template]
                 cwd = os.path.expanduser(self.config.projects[project].get("cwd", "")) or None
                 try:
-                    handle = self.launcher(argv, cwd)
+                    env = {"POLYPACK_BOARD_TASK": task["id"], "POLYPACK_BOARD_PROJECT": project,
+                           "POLYPACK_BOARD_AGENT": agent, "POLYPACK_BOARD_URL": self.config.url}
+                    log = None if is_windowed(argv) else activity.log_path(self.state_dir, task["id"])
+                    (self.state_dir / "waiting" / task["id"]).unlink(missing_ok=True)
+                    handle = self.launcher(argv, cwd, env, log)
                 except OSError as exc:
                     await board.expire_leases(now, self.config.max_attempts, force=frozenset({task["id"]}))
                     self.log("launch_failed", task=task["id"], agent=agent, error=str(exc))
                     continue
-                self.running[task["id"]] = Running(handle, project, task["id"], owner, now)
+                self.running[task["id"]] = Running(handle, project, task["id"], owner, now, not is_windowed(argv))
                 self._record_launch(now)
                 slots -= 1; budget -= 1; stats["launched"] += 1
                 self.log("launched", task=task["id"], agent=agent, project=project)

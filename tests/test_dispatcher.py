@@ -29,7 +29,7 @@ class FakeLauncher:
     def __init__(self):
         self.handles = []
 
-    def __call__(self, argv, cwd):
+    def __call__(self, argv, cwd, env=None, log=None):
         self.handles.append(FakeHandle(argv, cwd))
         return self.handles[-1]
 

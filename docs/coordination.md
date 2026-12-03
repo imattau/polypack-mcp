@@ -98,6 +98,18 @@ silence the offer. Claude Code, Codex, OpenCode and Antigravity are supported. N
 its permission checks. The dispatcher reloads its config on change and sends one desktop notification per newly
 installed agent.
 
+## Background agents
+
+An agent whose command does not start with `xdg-terminal-exec` runs without a window. Its output goes to
+`~/.local/state/polypack-board/logs/<task>.log`, readable with `polypack-board activity <task>` and shown in the
+board. Claude Code runs this way and gets a `PermissionRequest` hook for that run only: you are asked with a desktop
+notification, and only **Allow once** allows. No answer, dismissal or any error denies. A request too long to show
+offers **View all** first. Answers are noted in the task thread. This is not a security boundary: anything able to
+control your desktop could click the button. 
+Codex also runs without a window (`codex exec`, workspace-write sandbox). It cannot ask in that mode, so each
+dispatched run pre-approves only `memory_recall`, `memory_get`, `graph_query`, `memory_update` and
+`memory_store_with_link`; anything else needing approval fails. The other agents still open a window.
+
 ## Not done yet
 
 - Quota-aware routing from Omarchy's usage records (the record format is not documented in the manual).

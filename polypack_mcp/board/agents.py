@@ -17,6 +17,17 @@ from pathlib import Path
 
 SERVER_NAME = "polypack"
 TERMINAL = ["xdg-terminal-exec", "--app-id=org.omarchy.agent", "-e"]
+# Applies to dispatched runs only: permission prompts become desktop notifications.
+CLAUDE_HOOKS = json.dumps({"hooks": {"PermissionRequest": [{"matcher": "*", "hooks": [
+    {"type": "command", "command": "polypack-board permission-hook", "timeout": 600}]}]}})
+
+# Codex's background mode cannot ask, so dispatched runs pre-approve just what the board needs:
+# reading tasks, updating them and adding linked replies. Nothing that deletes.
+CODEX_BOARD_TOOLS = ("memory_recall", "memory_get", "graph_query", "memory_update", "memory_store_with_link")
+CODEX_LAUNCH = ["codex", "exec", "--json", "--sandbox", "workspace-write", "--skip-git-repo-check"]
+for _tool in CODEX_BOARD_TOOLS:
+    CODEX_LAUNCH += ["-c", f'mcp_servers.{SERVER_NAME}.tools.{_tool}.approval_mode="approve"']
+CODEX_LAUNCH += ["--", "{prompt}"]
 
 
 @dataclass(frozen=True)
@@ -25,15 +36,17 @@ class Support:
     connect: list[str]             # argv that registers the MCP server; {url} is replaced
     config: str                    # the agent's config file, relative to HOME
     marker: str                    # regex that matches once the server is registered
+    background: bool = False       # runs without a window
 
 
 SUPPORTED = {
-    "claude": Support(["claude", "--permission-mode", "auto", "--", "{prompt}"],
+    "claude": Support(["claude", "-p", "--permission-mode", "auto", "--output-format", "stream-json", "--verbose",
+                       "--settings", CLAUDE_HOOKS, "--", "{prompt}"],
                       ["claude", "mcp", "add", "--scope", "user", "--transport", "http", SERVER_NAME, "{url}"],
-                      ".claude.json", rf'"{SERVER_NAME}"\s*:\s*\{{'),
-    "codex": Support(["codex", "--", "{prompt}"],
+                      ".claude.json", rf'"{SERVER_NAME}"\s*:\s*\{{', background=True),
+    "codex": Support(CODEX_LAUNCH,
                      ["codex", "mcp", "add", SERVER_NAME, "--url", "{url}"],
-                     ".codex/config.toml", rf'(?m)^\[mcp_servers\.{SERVER_NAME}\]'),
+                     ".codex/config.toml", rf'(?m)^\[mcp_servers\.{SERVER_NAME}\]', background=True),
     "opencode": Support(["opencode", "--prompt={prompt}"],
                         ["opencode", "mcp", "add", "--global", "--url", "{url}", SERVER_NAME],
                         ".config/opencode/opencode.json", rf'"{SERVER_NAME}"\s*:\s*\{{'),
@@ -155,9 +168,14 @@ def add(name: str, url: str, run=subprocess.run, installed=is_installed) -> None
     for project in config.get("projects", {}).values():
         if project.get("cwd"):
             Path(project["cwd"]).expanduser().mkdir(parents=True, exist_ok=True)
-    config.setdefault("agents", {})[name] = TERMINAL + support.launch
+    config.setdefault("agents", {})[name] = launch_argv(name)
     _write(path, config)
     ignore(name, False)
+
+
+def launch_argv(name: str) -> list[str]:
+    support = SUPPORTED[name]
+    return list(support.launch) if support.background else TERMINAL + support.launch
 
 
 def remove(name: str) -> None:
