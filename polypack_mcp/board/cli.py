@@ -13,7 +13,7 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
-from . import activity, agents, permission, routing, settings, signing
+from . import activity, agents, permission, plans, routing, settings, signing
 from .caller import DEFAULT_URL, BoardError, McpCaller, is_connection_failure, unwrap_error
 from .core import Board, board_context
 from .protocol import PROTOCOL
@@ -45,7 +45,8 @@ def _parser() -> argparse.ArgumentParser:
     st = sub.add_parser("steer", help="human guidance for a task"); st.add_argument("task_id"); st.add_argument("text")
     for name in ("pause", "cancel", "resume"):
         c = sub.add_parser(name); c.add_argument("task_id")
-    ap = sub.add_parser("approve", help="sign off an agent-created task so it may be dispatched"); ap.add_argument("task_id")
+    ap = sub.add_parser("approve", help="sign off an agent-created task, or the plan of a split task"); ap.add_argument("task_id")
+    ap.add_argument("--plan", help="id:revision of the plan you read")
     pend = sub.add_parser("pending", help="unacknowledged steers for a task"); pend.add_argument("task_id")
     sub.add_parser("projects", help="projects that have a board, plus the kill-switch state")
     sub.add_parser("archive", help="move finished tasks to <context>/archive")
@@ -197,7 +198,17 @@ async def _run(args: argparse.Namespace) -> int:
         elif cmd == "reply":
             r = await board.reply(args.task_id, args.agent, args.text, args.to); _emit(args, r, r["id"])
         elif cmd == "approve":
-            t = await board.approve(args.task_id); _emit(args, t, f"approved {t['id']}")
+            plan = await plans.pending_plan(board, args.task_id)
+            if plan is None:
+                t = await board.approve(args.task_id)
+                _emit(args, t, f"approved {t['id']}")
+            elif not args.plan:
+                steps = "\n".join(f"{n}. {s}" for n, s in enumerate(plans.steps_of(plan), 1))
+                raise BoardError(f"read the plan, then approve it with --plan {plan['id']}:{plan['revision']}\n{steps}")
+            else:
+                plan_id, _, revision = args.plan.rpartition(":")
+                made = await plans.approve_plan(board, args.task_id, plan_id, int(revision) if revision.isdigit() else -1)
+                _emit(args, made, f"approved {len(made)} steps")
         elif cmd == "steer":
             s = await board.steer(args.task_id, args.text); _emit(args, s, s["id"])
         elif cmd in ("pause", "cancel", "resume"):

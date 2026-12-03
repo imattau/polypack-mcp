@@ -1,0 +1,113 @@
+"""Split tasks: one agent writes a list of steps, the human approves it, agents take the steps in turn.
+
+The planner stores its list as a reply with `metadata.kind == "plan"` and `metadata.steps`, then
+blocks the task. Nothing in it runs until the human approves that exact reply (id and revision);
+approval turns each step into a task signed with the human key. Steps run one at a time, in order.
+"""
+
+from __future__ import annotations
+
+from .caller import BoardError
+from .core import BLOCKED, CANCELLED, DONE, FINISHED, TASK_PREFIX, Board
+
+MAX_STEPS = 8
+MAX_STEP_CHARS = 2000
+
+INSTRUCTIONS = """\
+This task is to be split between agents. Look at what it needs, but do not carry it out yet.
+
+- If it is a single small step, simply do it and finish as usual.
+- Otherwise write the list of steps (2 to {limit}), in the order they must be done. Each step is
+  handed to a different agent that has not seen your reasoning, so make it self-contained.
+  Store the list with `memory_store_with_link(content="Plan for approval", target_memory_id="{task}",
+  relationship="RESPONDS_TO", memory_class="episodic", context="{context}",
+  metadata={{"kind": "plan", "task_id": "{task}", "agent": "{owner}", "steps": ["...", "..."]}})`,
+  then set the task's status to "blocked" (claim fields updated with the full metadata) and stop.
+  The human approves the list before any step runs."""
+
+
+def needs_plan(task: dict) -> bool:
+    """Tasks the human wrote for no agent in particular, not yet split."""
+    meta = task["metadata"]
+    return meta.get("created_by") == "human" and not any(meta.get(k) for k in ("agent", "parent", "planned", "librarian"))
+
+
+def steps_of(reply: dict) -> list[str]:
+    steps = reply["metadata"].get("steps")
+    if not (isinstance(steps, list) and 1 <= len(steps) <= MAX_STEPS
+            and all(isinstance(s, str) and s.strip() and len(s) <= MAX_STEP_CHARS for s in steps)):
+        raise BoardError(f"a plan needs 1 to {MAX_STEPS} steps of at most {MAX_STEP_CHARS} characters")
+    return [s.strip() for s in steps]
+
+
+async def pending_plan(board: Board, task_id: str) -> dict | None:
+    """The newest plan waiting for approval on a task, if any."""
+    task = await board.get_task(task_id)
+    if task["metadata"].get("status") != BLOCKED or task["metadata"].get("planned"):
+        return None
+    plans = [m for m in await board.thread(task_id, max_depth=1)
+             if m["metadata"].get("kind") == "plan" and m["metadata"].get("task_id") == task_id]
+    return plans[-1] if plans else None
+
+
+async def approve_plan(board: Board, task_id: str, plan_id: str, revision: int) -> list[dict]:
+    """Sign off exactly the plan the human saw and create its steps."""
+    if not board.key:
+        raise BoardError("no human signing key; run `polypack-board init-key`")
+    plan = await pending_plan(board, task_id)
+    if plan is None:
+        raise BoardError("there is no plan waiting for approval on this task")
+    if plan["id"] != plan_id or plan["revision"] != revision:
+        raise BoardError("the plan changed since you looked at it; read it again, then approve")
+    steps = steps_of(plan)
+    parent = await board.get_task(task_id)
+    title = parent["content"][len(TASK_PREFIX):].splitlines()[0][:200]
+    # Marked first, so that approving twice cannot create the steps twice.
+    await board._cas(task_id, lambda m: {**m, "planned": True})
+    planner = str(plan["metadata"].get("agent", "")).removeprefix("dispatch:")
+    made: list[dict] = []
+    for number, step in enumerate(steps, 1):
+        extra = {"parent": task_id, "step": number, "steps": len(steps), "planner": planner}
+        if made:
+            extra["after"] = made[-1]["id"]
+        child = await board.create_task(f"Step {number}/{len(steps)}: {step}\n\n(Part of: {title})",
+                                        priority=int(parent["metadata"].get("priority", 0)),
+                                        context=parent["context"], extra=extra)
+        await board.caller.call("memory_link", source_memory_id=child["id"], target_memory_id=task_id,
+                                relationship="PART_OF")
+        made.append(await board.approve(child["id"]))
+    await board._cas(task_id, lambda m: {**m, "children": [c["id"] for c in made]})
+    return made
+
+
+def waiting(task: dict, tasks: dict[str, dict]) -> bool:
+    """True while the step before this one is unfinished. A step that left the list was archived: finished."""
+    before = tasks.get(task["metadata"].get("after"))
+    return before is not None and before["metadata"].get("status") != DONE
+
+
+def turn_order(task: dict, names: list[str]) -> list[str]:
+    """Round robin: step 1 goes to the agent after the planner, step 2 to the next, and so on."""
+    meta = task["metadata"]
+    start = names.index(meta["planner"]) + 1 if meta.get("planner") in names else 0
+    shift = (start + int(meta.get("step", 1)) - 1) % len(names)
+    return names[shift:] + names[:shift]
+
+
+async def close_finished(board: Board) -> list[str]:
+    """Finish split tasks whose steps have all finished."""
+    tasks = {t["id"]: t for t in await board.list_tasks()}
+    closed = []
+    for task in tasks.values():
+        children = task["metadata"].get("children")
+        if task["metadata"].get("status") != BLOCKED or not children:
+            continue
+        states = [tasks[c]["metadata"].get("status") if c in tasks else DONE for c in children]
+        if not all(s in FINISHED for s in states):
+            continue
+        await board._cas(task["id"], lambda m: {**m, "status": DONE})
+        cancelled = states.count(CANCELLED)
+        note = f"All {len(states)} steps finished" + (f" ({cancelled} cancelled)." if cancelled else ".")
+        await board.reply(task["id"], "dispatcher", note)
+        closed.append(task["id"])
+    return closed

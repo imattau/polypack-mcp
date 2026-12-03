@@ -159,3 +159,12 @@ screen uses these.
 
 Offers and the settings screen list only agents the Omarchy Agents panel itself shows (those with usage, limits, a
 balance or a plan), plus any already enabled. `polypack-board agents` still lists everything installed.
+
+## Splitting tasks
+
+With `"planning": true` (settings: "Split new tasks"), a task you create for no particular agent is first looked at by
+one agent. A single small step it simply does. Otherwise it writes up to 8 steps and blocks the task; you read them and
+`/approve` once. Each step becomes a task signed with your key. Steps run one at a time, in order, handed round the
+enabled agents in turn, passing over any that is out of usage; concurrency and hourly launch limits apply as for any
+task. The original task is done when its steps are. Messages sent to one agent (`/claude ...`) are never split. To
+have a plan redone, steer the task and `/resume` it.

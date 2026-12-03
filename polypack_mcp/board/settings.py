@@ -15,7 +15,8 @@ SETUP_UNIT = "polypack-semantic-setup"
 HELPER = "http://127.0.0.1:8766/health"
 DEFAULT_STORE = "~/.local/share/polypack-mcp"
 LIMITS = {"max_concurrent": (1, 8), "max_launches_per_hour": (1, 60)}
-DEFAULTS = {"routing": "pace", "max_concurrent": 2, "max_launches_per_hour": 6, "librarian_hours": 0}
+DEFAULTS = {"routing": "pace", "max_concurrent": 2, "max_launches_per_hour": 6, "librarian_hours": 0,
+            "planning": False}
 
 
 def _systemctl(run, *args: str) -> str:
@@ -81,7 +82,7 @@ def show(run=subprocess.run) -> dict:
 
 
 def change(key: str, value: str, run=subprocess.run, has_key: bool = True) -> None:
-    if key in ("semantic", "librarian") and value not in ("on", "off"):
+    if key in ("semantic", "librarian", "planning") and value not in ("on", "off"):
         raise ValueError(f"{key} must be on or off")
     if key == "semantic":
         set_semantic(value == "on", run)
@@ -96,6 +97,8 @@ def change(key: str, value: str, run=subprocess.run, has_key: bool = True) -> No
         if not (value.isdigit() and low <= int(value) <= high):
             raise ValueError(f"{key} must be between {low} and {high}")
         data[key] = int(value)
+    elif key == "planning":
+        data[key] = value == "on"
     elif key == "librarian":
         if value == "on" and not has_key:
             raise ValueError("the librarian needs your signing key; run `polypack-board init-key`")

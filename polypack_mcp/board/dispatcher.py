@@ -20,10 +20,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Protocol
 
-from . import activity, agents, librarian, routing, signing
+from . import activity, agents, librarian, plans, routing, signing
 from .caller import DEFAULT_URL, BoardError, ConflictError, McpCaller, is_connection_failure, unwrap_error
 from .cli import KILL_FILE
-from .core import CANCELLED, CLAIMED, OPEN, PAUSED, Board, board_context
+from .core import BLOCKED, CANCELLED, CLAIMED, OPEN, PAUSED, Board, board_context
 from .protocol import PROTOCOL
 
 STATE_DIR = Path(os.environ.get("POLYPACK_BOARD_STATE", "~/.local/state/polypack-board")).expanduser()
@@ -45,6 +45,7 @@ class Config:
     allow_unapproved: bool = False
     routing: str = "pace"  # or "rotate"
     track_exit: bool = False  # True only if the launch command stays alive while the agent works
+    planning: bool = False  # split each new task into steps (approved by the human) shared out in turn
     librarian_hours: float = 0  # check the store this often and run a librarian task if needed; 0 is off
 
     @classmethod
@@ -107,6 +108,10 @@ def build_prompt(context: str, task: dict, owner: str, steers: list[dict]) -> st
              f"(lease {task['metadata'].get('lease_until')}); refresh it, do not re-claim.",
              f"Task id: {task['id']}", f"Task: {task['content']}",
              "Read the task thread first (graph_query neighbors, then memory_get each linked memory) for prior handoffs."]
+    meta = task["metadata"]
+    if meta.get("parent"):
+        lines.append(f"This is step {meta.get('step')} of {meta.get('steps')} of task {meta['parent']}. Read that task's "
+                     "thread, and the results of earlier steps (its PART_OF neighbors), then do only your step.")
     if steers:
         lines.append("Human steers waiting for you (acknowledge each):")
         lines += [f"- {s['id']}: {s['content']}" for s in steers]
@@ -135,7 +140,9 @@ class Running:
 class Dispatcher:
     def __init__(self, config: Config, caller: Any, key: bytes | None, launcher: Launcher = subprocess_launcher,
                  kill_file: Path = KILL_FILE, state_dir: Path = STATE_DIR,
-                 router: routing.Router | None = None) -> None:
+                 router: routing.Router | None = None,
+                 notify: Callable[[str, str], None] | None = None) -> None:
+        self.notify = notify
         self.config, self.caller, self.key, self.launcher = config, caller, key, launcher
         self.kill_file, self.state_dir = kill_file, Path(state_dir)
         self.running: dict[str, Running] = {}
@@ -192,11 +199,15 @@ class Dispatcher:
         """The agent for a task and why; None means wait."""
         hint = task["metadata"].get("agent")
         if self.router is None or self.config.routing != "pace":
+            names = self.eligible(task)
+            if task["metadata"].get("parent") and hint not in self.config.agents and names:
+                return plans.turn_order(task, names)[0], ""
             agent = self.pick_agent(task)
             return agent, "" if agent else "waiting: no enabled agent may run this task"
         names = self.eligible(task)
         if not names:
             return None, "waiting: no enabled agent may run this task"
+        turns = bool(task["metadata"].get("parent")) and hint not in self.config.agents
         if hint in self.config.agents:
             names = [hint]
         busy: dict[str, int] = {}
@@ -211,7 +222,11 @@ class Dispatcher:
             when = f"; next reset {time.strftime('%a %H:%M', time.localtime(min(resets)))}" if resets else ""
             return None, "waiting: " + "; ".join(f"{u.name} {u.detail}" for u in full) + when
         best = ranked[0]
-        why = f"{best.name}: {'pinned, ' if hint == best.name else ''}{best.detail}"
+        if turns:  # a step of a split task: take turns, passing over agents that are out of usage
+            usable = {u.name: u for u in ranked}
+            best = next(usable[n] for n in plans.turn_order(task, names) if n in usable)
+            ranked = [best] + [u for u in ranked if u.name != best.name]
+        why = f"{best.name}: {'pinned, ' if hint == best.name else ''}{'its turn, ' if turns else ''}{best.detail}"
         others = [f"{u.name} {u.pace:+.2f}" if u.state == "ok" else f"{u.name} unmeasured" for u in ranked[1:]]
         skipped = [f"{n} full" for n in names if n not in {u.name for u in ranked}]
         if others or skipped:
@@ -246,6 +261,8 @@ class Dispatcher:
                 self.log("terminated", task=task_id, reason=status); del self.running[task_id]
             elif status != CLAIMED or task["metadata"].get("owner") != run.owner:
                 del self.running[task_id]  # finished, handed off or reassigned
+                if status == BLOCKED and self.notify and await plans.pending_plan(board, task_id):
+                    self.notify("A plan is waiting for your approval", task["content"][7:150])
             elif exited:
                 await board.expire_leases(now, self.config.max_attempts, force=frozenset({task_id}))
                 self.log("agent_exited_early", task=task_id); del self.running[task_id]
@@ -261,6 +278,8 @@ class Dispatcher:
         # 2. housekeeping
         for project, board in boards.items():
             stats["expired"] += len(await board.expire_leases(now, self.config.max_attempts))
+            for task_id in await plans.close_finished(board):
+                self.log("split_task_finished", task=task_id)
         if self.config.librarian_hours > 0 and self.key and boards:
             try:
                 made = await librarian.run_if_due(next(iter(boards.values())), self.state_dir / "librarian.json",
@@ -277,10 +296,14 @@ class Dispatcher:
         slots = self.config.max_concurrent - claimed
         budget = self.config.max_launches_per_hour - len(self._launches(now))
         for project, board in boards.items():
-            for task in await board.list_tasks(OPEN):
+            everything = {t["id"]: t for t in await board.list_tasks()}
+            # Steps in order, whatever order they were listed in.
+            for task in [t for t in everything.values() if t["metadata"].get("status") == OPEN]:
                 if slots <= 0 or budget <= 0:
                     return stats
                 if not (self.config.allow_unapproved or board.is_approved(task)):
+                    continue
+                if plans.waiting(task, everything):
                     continue
                 agent, why = self.choose(task, now)
                 if agent is None:
@@ -299,6 +322,9 @@ class Dispatcher:
                 steers = [s for s in await board.pending_steers(task["id"]) if s["verified"]]
                 self.delivered.update(s["id"] for s in steers)
                 prompt = build_prompt(board.context, task, owner, steers)
+                if self.config.planning and plans.needs_plan(task):
+                    prompt += "\n\n" + plans.INSTRUCTIONS.format(limit=plans.MAX_STEPS, task=task["id"],
+                                                                 context=board.context, owner=owner)
                 if task["metadata"].get(librarian.NAME):
                     template = restrict(template)
                 argv = [part.replace("{prompt}", prompt) for part in template]
@@ -338,6 +364,13 @@ def reload_config(config: Config, path: Path, seen: float) -> tuple[Config, floa
         return config, seen
 
 
+def desktop_notice(title: str, body: str) -> None:
+    try:
+        subprocess.run(["notify-send", "--app-name=Polypack Board", "--", title, body], timeout=10)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        print(f"notification failed: {exc}", file=sys.stderr, flush=True)
+
+
 def announce_agents(state_dir: Path = STATE_DIR) -> None:
     """Tell the human once about each newly installed agent they could add."""
     try:
@@ -358,7 +391,7 @@ async def serve(config: Config, once: bool = False, path: Path | None = None) ->
         try:
             async with McpCaller(config.url).open() as caller:
                 if dispatcher is None:
-                    dispatcher = Dispatcher(config, caller, key, router=routing.Router())
+                    dispatcher = Dispatcher(config, caller, key, router=routing.Router(), notify=desktop_notice)
                 dispatcher.caller = caller
                 while True:
                     if path is not None:

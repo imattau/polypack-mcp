@@ -215,7 +215,14 @@ class Board:
                 meta.pop("owner", None)
             return meta
 
-        await self._cas(task_id, mutate, retries=5)
+        before = await self._cas(task_id, mutate, retries=5)
+        # A split task's unfinished steps follow it; resume only wakes the ones that were paused.
+        for child in before["metadata"].get("children") or []:
+            state = (await self.get_task(child))["metadata"].get("status")
+            if state not in FINISHED and (action != "resume" or state == PAUSED):
+                await self.control(child, action)
+        if action == "resume" and before["metadata"].get("children"):  # the steps do the work, not the task itself
+            await self._cas(task_id, lambda m: {**m, "status": BLOCKED}, retries=5)
         return await self._human_note(task_id, f"{action}", "control", action, "human")
 
     async def _human_note(self, task_id: str, text: str, kind: str, action: str, author: str) -> dict:
