@@ -21,6 +21,8 @@ STATUSES = (OPEN, CLAIMED, BLOCKED, DONE, PAUSED, CANCELLED)
 FINISHED = (DONE, CANCELLED)
 TASK_PREFIX = "[task] "
 LIST_LIMIT = 100  # memory_recall's hard cap per call
+BLANK_TASK = "New task: the instructions are the human's [steer] messages in this thread."
+TITLE_CHARS = 80
 
 
 def board_context(project: str) -> str:
@@ -116,6 +118,10 @@ class Board:
         return await self.caller.call("memory_store", content=TASK_PREFIX + text, memory_class="episodic",
                                       context=context or self.context, metadata=meta)
 
+    async def create_blank_task(self, *, priority: int = 0, agent: str | None = None) -> dict:
+        """A task with nothing in it yet. The human's first steer describes it and starts it."""
+        return await self.create_task(BLANK_TASK, priority=priority, agent=agent, extra={"draft": True})
+
     async def _cas(self, task_id: str, mutate: Callable[[dict], dict | None], *, retries: int = 0) -> dict:
         for attempt in range(retries + 1):
             task = await self.get_task(task_id)
@@ -200,7 +206,14 @@ class Board:
         return await self._reply(task_id, text, "reply", agent, target=to)
 
     async def steer(self, task_id: str, text: str, author: str = "human") -> dict:
-        return await self._human_note(task_id, text, "steer", "steer", author)
+        note = await self._human_note(task_id, text, "steer", "steer", author)
+        if author == "human" and self.key and (await self.get_task(task_id))["metadata"].get("draft"):
+            # Only now, with the instructions stored and linked, may it be launched.
+            title = " ".join(text.split())[:TITLE_CHARS]
+            await self._cas(task_id, lambda m: {**{k: v for k, v in m.items() if k != "draft"}, "title": title},
+                            retries=5)
+            await self.approve(task_id)
+        return note
 
     async def control(self, task_id: str, action: str) -> dict:
         """pause / cancel / resume; applies immediately and leaves a signed audit note."""
@@ -244,6 +257,8 @@ class Board:
         if not self.key:
             raise BoardError("no human signing key; run `polypack-board init-key`")
         task = await self.get_task(task_id)
+        if task["metadata"].get("draft"):
+            raise BoardError("this task is blank; send it a message first")
         ts = time.time()
         sig = signing.sign(self.key, task_id, "task", task["content"][len(TASK_PREFIX):], ts)
 

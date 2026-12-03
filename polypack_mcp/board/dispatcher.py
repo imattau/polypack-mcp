@@ -53,6 +53,7 @@ class Config:
         data = json.loads(Path(path).expanduser().read_text())
         known = {k: v for k, v in data.items() if k in cls.__dataclass_fields__}
         cfg = cls(**known)
+        cfg.agents = agents.upgrade(cfg.agents)
         if not cfg.projects:
             raise SystemExit("config has no projects: the dispatcher serves only allow-listed projects")
         return cfg
@@ -303,7 +304,7 @@ class Dispatcher:
                     return stats
                 if not (self.config.allow_unapproved or board.is_approved(task)):
                     continue
-                if plans.waiting(task, everything):
+                if task["metadata"].get("draft") or plans.waiting(task, everything):
                     continue
                 agent, why = self.choose(task, now)
                 if agent is None:

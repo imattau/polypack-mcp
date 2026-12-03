@@ -18,27 +18,28 @@ from pathlib import Path
 from . import routing
 
 SERVER_NAME = "polypack"
-TERMINAL = ["xdg-terminal-exec", "--app-id=org.omarchy.agent", "-e"]
 # Applies to dispatched runs only: permission prompts become desktop notifications.
 CLAUDE_HOOKS = json.dumps({"hooks": {"PermissionRequest": [{"matcher": "*", "hooks": [
     {"type": "command", "command": "polypack-board permission-hook", "timeout": 600}]}]}})
 
-# Codex's background mode cannot ask, so dispatched runs pre-approve just what the board needs:
+# Some agents cannot ask in background mode, so dispatched runs pre-approve just what the board needs:
 # reading tasks, updating them, adding linked replies and linking memories. Nothing that deletes.
-CODEX_BOARD_TOOLS = ("memory_recall", "memory_get", "graph_query", "memory_update", "memory_store_with_link", "memory_link")
+BOARD_TOOLS = ("memory_recall", "memory_get", "graph_query", "memory_update", "memory_store_with_link", "memory_link")
 CODEX_LAUNCH = ["codex", "exec", "--json", "--sandbox", "workspace-write", "--skip-git-repo-check"]
-for _tool in CODEX_BOARD_TOOLS:
+for _tool in BOARD_TOOLS:
     CODEX_LAUNCH += ["-c", f'mcp_servers.{SERVER_NAME}.tools.{_tool}.approval_mode="approve"']
 CODEX_LAUNCH += ["--", "{prompt}"]
+# Both for this run only; the user's own settings files are not changed.
+AGY_SETTINGS = json.dumps({"permissions": {"allow": [f"mcp({SERVER_NAME}/{t})" for t in BOARD_TOOLS]}})
+COPILOT_ALLOW = [f"--allow-tool={SERVER_NAME}({t})" for t in BOARD_TOOLS]
 
 
 @dataclass(frozen=True)
 class Support:
-    launch: list[str]              # appended to TERMINAL
+    launch: list[str]              # runs without a window; output goes to the task's activity log
     connect: list[str]             # argv that registers the MCP server; {url} is replaced
     config: str                    # the agent's config file, relative to HOME
     marker: str                    # regex that matches once the server is registered
-    background: bool = False       # runs without a window
     unguarded: bool = False        # the agent has no permission prompts at all
 
 
@@ -46,32 +47,49 @@ SUPPORTED = {
     "claude": Support(["claude", "-p", "--permission-mode", "auto", "--output-format", "stream-json", "--verbose",
                        "--settings", CLAUDE_HOOKS, "--", "{prompt}"],
                       ["claude", "mcp", "add", "--scope", "user", "--transport", "http", SERVER_NAME, "{url}"],
-                      ".claude.json", rf'"{SERVER_NAME}"\s*:\s*\{{', background=True),
+                      ".claude.json", rf'"{SERVER_NAME}"\s*:\s*\{{'),
     "codex": Support(CODEX_LAUNCH,
                      ["codex", "mcp", "add", SERVER_NAME, "--url", "{url}"],
-                     ".codex/config.toml", rf'(?m)^\[mcp_servers\.{SERVER_NAME}\]', background=True),
-    "opencode": Support(["opencode", "--prompt={prompt}"],
+                     ".codex/config.toml", rf'(?m)^\[mcp_servers\.{SERVER_NAME}\]'),
+    "opencode": Support(["opencode", "run", "--standalone", "--format", "json", "--", "{prompt}"],
                         ["opencode", "mcp", "add", "--global", "--url", "{url}", SERVER_NAME],
                         ".config/opencode/opencode.json", rf'"{SERVER_NAME}"\s*:\s*\{{'),
-    "agy": Support(["agy", "--prompt-interactive={prompt}"],
+    "agy": Support(["agy", "--settings", AGY_SETTINGS, "--output-format", "stream-json", "--print={prompt}"],
                    ["agy", "mcp", "add", SERVER_NAME, "{url}"],
                    ".gemini/config/mcp_config.json", rf'"{SERVER_NAME}"\s*:\s*\{{'),
-    "amp": Support(["bash", "-c", 'printf "%s\\n" "$1" | exec amp', "amp", "{prompt}"],  # reads its first message from stdin
+    "amp": Support(["amp", "--stream-json", "--execute={prompt}"],
                    ["amp", "mcp", "add", SERVER_NAME, "{url}"],
                    ".config/amp/settings.json", rf'"{SERVER_NAME}"\s*:\s*\{{'),
-    "copilot": Support(["copilot", "--interactive={prompt}"],
+    "copilot": Support(["copilot", *COPILOT_ALLOW, "--no-ask-user", "--output-format", "json", "--prompt={prompt}"],
                        ["copilot", "mcp", "add", "--transport", "http", SERVER_NAME, "{url}"],
                        ".copilot/mcp-config.json", rf'"{SERVER_NAME}"\s*:\s*\{{'),
-    "hermes": Support(["env", "-u", "HERMES_SESSION_SOURCE", "hermes", "chat", "--tui", "--query={prompt}"],
+    "hermes": Support(["env", "-u", "HERMES_SESSION_SOURCE", "hermes", "chat", "-Q", "--format", "stream-json",
+                       "--query={prompt}"],
                       ["hermes", "config", "set", f"mcp_servers.{SERVER_NAME}.url", "{url}"],
                       ".hermes/config.yaml", rf'(?m)^mcp_servers:[ \t]*\n(?:(?:[ \t#].*)?\n)*?[ \t]+{SERVER_NAME}:'),
-    "pi": Support(["pi", "--", "{prompt}"],
+    "pi": Support(["pi", "--mode", "json", "--print", "--", "{prompt}"],
                   ["pi", "mcp", "add", SERVER_NAME, "--url", "{url}"],
                   ".pi/agent/mcp.json", rf'"{SERVER_NAME}"\s*:\s*\{{', unguarded=True),
-    "openclaw": Support(["omarchy-launch-openclaw", "--tui", "--message", "{prompt}"],
+    "openclaw": Support(["openclaw", "agent", "--agent", "main", "--message={prompt}"],
                         ["openclaw", "mcp", "add", SERVER_NAME, "--url", "{url}", "--transport", "streamable-http",
                          "--no-probe"],
                         ".openclaw/openclaw.json", rf'"{SERVER_NAME}"\s*:\s*\{{', unguarded=True),
+}
+
+# Commands earlier releases saved to the dispatcher config. One still saved unchanged is upgraded when
+# loaded; anything edited by hand is left alone.
+_TERMINAL = ["xdg-terminal-exec", "--app-id=org.omarchy.agent", "-e"]
+_OLD_CODEX = [part for i, part in enumerate(CODEX_LAUNCH)
+              if "memory_link." not in part and not (part == "-c" and "memory_link." in CODEX_LAUNCH[i + 1])]
+PREVIOUS = {
+    "codex": [_OLD_CODEX],
+    "opencode": [_TERMINAL + ["opencode", "--prompt={prompt}"]],
+    "agy": [_TERMINAL + ["agy", "--prompt-interactive={prompt}"]],
+    "amp": [_TERMINAL + ["bash", "-c", 'printf "%s\\n" "$1" | exec amp', "amp", "{prompt}"]],
+    "copilot": [_TERMINAL + ["copilot", "--interactive={prompt}"]],
+    "hermes": [_TERMINAL + ["env", "-u", "HERMES_SESSION_SOURCE", "hermes", "chat", "--tui", "--query={prompt}"]],
+    "pi": [_TERMINAL + ["pi", "--", "{prompt}"]],
+    "openclaw": [_TERMINAL + ["omarchy-launch-openclaw", "--tui", "--message", "{prompt}"]],
 }
 FALLBACK = {"claude": ("Claude Code", "claude"), "codex": ("Codex", "codex"),
             "opencode": ("OpenCode", "opencode"), "agy": ("Antigravity", "antigravity-cli")}
@@ -221,8 +239,11 @@ def add(name: str, url: str, run=subprocess.run, installed=is_installed, allow_u
 
 
 def launch_argv(name: str) -> list[str]:
-    support = SUPPORTED[name]
-    return list(support.launch) if support.background else TERMINAL + support.launch
+    return list(SUPPORTED[name].launch)
+
+
+def upgrade(saved: dict[str, list[str]]) -> dict[str, list[str]]:
+    return {name: launch_argv(name) if argv in PREVIOUS.get(name, []) else argv for name, argv in saved.items()}
 
 
 def remove(name: str) -> None:

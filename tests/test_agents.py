@@ -85,9 +85,9 @@ def test_agents_without_permission_prompts_need_explicit_consent(home, monkeypat
     assert "pi" in json.loads(agents.config_path().read_text())["agents"]
 
 
-def test_amp_prompt_is_never_part_of_the_shell_script():
+def test_amp_prompt_is_a_single_argument():
     argv = agents.launch_argv("amp")
-    assert argv[-1] == "{prompt}" and sum("{prompt}" in part for part in argv) == 1
+    assert argv[-1] == "--execute={prompt}" and "bash" not in argv
 
 
 def test_hermes_marker_only_matches_under_mcp_servers(home):

@@ -49,7 +49,7 @@ def test_claude_loses_destructive_tools_and_codex_can_link():
     argv = restrict(agents.launch_argv("claude"))
     at = argv.index("--disallowedTools")
     assert "mcp__polypack__memory_delete" in argv[at + 1] and argv[at + 2:] == ["--", "{prompt}"]
-    assert "memory_link" in agents.CODEX_BOARD_TOOLS
+    assert "memory_link" in agents.BOARD_TOOLS
     assert restrict(agents.launch_argv("codex")) == agents.launch_argv("codex")
 
 

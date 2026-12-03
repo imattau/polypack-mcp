@@ -30,7 +30,8 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--json", action="store_true", help="machine-readable output")
     sub = p.add_subparsers(dest="cmd", required=True)
 
-    n = sub.add_parser("new", help="create a task"); n.add_argument("text")
+    n = sub.add_parser("new", help="create a task; without text, a blank one that the first steer starts")
+    n.add_argument("text", nargs="?", default="")
     n.add_argument("--priority", type=int, default=0); n.add_argument("--agent")
     ls = sub.add_parser("list", help="list tasks"); ls.add_argument("--status")
     for name in ("show",):
@@ -70,7 +71,7 @@ def _parser() -> argparse.ArgumentParser:
 def _task_line(t: dict) -> str:
     m = t["metadata"]
     extra = f" owner={m['owner']}" if m.get("owner") else ""
-    return f"{t['id'][:8]}  {m.get('status', '?'):9} p{m.get('priority', 0)}{extra}  {t['content'][7:80]}"
+    return f"{t['id'][:8]}  {m.get('status', '?'):9} p{m.get('priority', 0)}{extra}  {m.get('title') or t['content'][7:80]}"
 
 
 def _emit(args: argparse.Namespace, data: Any, text: str) -> None:
@@ -177,8 +178,11 @@ async def _run(args: argparse.Namespace) -> int:
     async with McpCaller(args.url).open() as caller:
         board = Board(caller, context, key)
         if cmd == "new":
-            t = await board.create_task(args.text, priority=args.priority, agent=args.agent)
-            if key:
+            if args.text.strip():
+                t = await board.create_task(args.text, priority=args.priority, agent=args.agent)
+            else:
+                t = await board.create_blank_task(priority=args.priority, agent=args.agent)
+            if key and not t["metadata"].get("draft"):
                 t = await board.approve(t["id"])
             _emit(args, t, t["id"])
         elif cmd == "list":

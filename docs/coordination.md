@@ -105,17 +105,36 @@ Not supported: Crush (no command to register a server, and its only way to take 
 and the other agents in Omarchy's list, whose command lines have not been verified. The dispatcher reloads its config on change and sends one desktop notification per newly
 installed agent.
 
+## Blank tasks
+
+`polypack-board new` with no text (`/new` in the board) makes a blank task that is neither approved nor launched.
+The first signed human steer gives it its title, approves it and so starts it; later messages are ordinary steers.
+
 ## Background agents
 
-An agent whose command does not start with `xdg-terminal-exec` runs without a window. Its output goes to
-`~/.local/state/polypack-board/logs/<task>.log`, readable with `polypack-board activity <task>` and shown in the
-board. Claude Code runs this way and gets a `PermissionRequest` hook for that run only: you are asked with a desktop
-notification, and only **Allow once** allows. No answer, dismissal or any error denies. A request too long to show
-offers **View all** first. Answers are noted in the task thread. This is not a security boundary: anything able to
-control your desktop could click the button. 
-Codex also runs without a window (`codex exec`, workspace-write sandbox). It cannot ask in that mode, so each
-dispatched run pre-approves only `memory_recall`, `memory_get`, `graph_query`, `memory_update` and
-`memory_store_with_link`; anything else needing approval fails. The other agents still open a window.
+Every agent runs without a window. Its output goes to `~/.local/state/polypack-board/logs/<task>.log`, readable
+with `polypack-board activity <task>` and shown in the board. No launch command carries a flag that skips an
+agent's permission checks. With no window, what an agent may do depends on the agent:
+
+| Agent | When something needs permission |
+|---|---|
+| Claude Code | A desktop notification asks you; only **Allow once** allows (see below). |
+| Codex | Cannot ask (`codex exec`, workspace-write sandbox). The board memory tools are pre-approved; anything else needing approval fails. |
+| Antigravity, Copilot | Cannot ask. The board memory tools are allowed for that run only; anything else needing approval is denied. |
+| Hermes | Dangerous commands follow `approvals.single_query_mode` (default `deny`). |
+| OpenCode, Amp | Their own rules apply. OpenCode's defaults let most tools, including shell commands, run without asking. |
+| pi, OpenClaw | They have no permission prompts (see Adding agents). |
+
+The board memory tools are `memory_recall`, `memory_get`, `graph_query`, `memory_update`,
+`memory_store_with_link` and `memory_link`; none deletes. Amp, pi and OpenClaw have not been tried with a real
+board task. OpenClaw works through its gateway, so pausing or cancelling may not stop a turn already running there.
+
+The `PermissionRequest` hook for Claude Code applies to dispatched runs only. No answer, dismissal or any error
+denies. A request too long to show offers **View all** first. Answers are noted in the task thread. This is not a
+security boundary: anything able to control your desktop could click the button.
+
+A command saved by an earlier release that opened a window is upgraded when the dispatcher loads it. A command you
+edited is left alone; one starting with `xdg-terminal-exec` still opens a window.
 
 ## Choosing an agent
 

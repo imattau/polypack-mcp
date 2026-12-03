@@ -51,15 +51,59 @@ def test_activity_reads_claude_stream_and_strips_escapes(tmp_path):
 def test_codex_preapproves_only_the_board_tools():
     argv = agents.launch_argv("codex")
     approved = [part.split(".tools.")[1].split(".")[0] for part in argv if ".approval_mode=" in part]
-    assert approved == list(agents.CODEX_BOARD_TOOLS)
+    assert approved == list(agents.BOARD_TOOLS)
     assert not any("delete" in tool or "unlink" in tool for tool in approved)
     assert not is_windowed(argv) and not any("dangerously" in part for part in argv)
 
 
 def test_claude_runs_in_the_background_without_skipping_permissions():
     argv = agents.launch_argv("claude")
-    assert not is_windowed(argv) and is_windowed(agents.launch_argv("opencode"))
+    assert not is_windowed(argv)
     assert "--allowedTools" not in argv and not any("dangerously" in part for part in argv)
+
+
+def test_every_agent_runs_in_the_background_without_a_bypass_flag():
+    for name in agents.SUPPORTED:
+        argv = agents.launch_argv(name)
+        assert not is_windowed(argv), name
+        flags = [part for part in argv if part != agents.CLAUDE_HOOKS]
+        assert not {"--auto", "--yolo", "-z", "--allow-all", "--allow-all-tools", "--accept-hooks"} & set(flags), name
+        assert not any("dangerously" in part for part in flags), name
+
+
+def test_agy_and_copilot_preapprove_only_the_board_tools():
+    allowed = json.loads(agents.AGY_SETTINGS)["permissions"]["allow"]
+    assert allowed == [f"mcp(polypack/{t})" for t in agents.BOARD_TOOLS]
+    assert [p for p in agents.launch_argv("copilot") if p.startswith("--allow")] == [
+        f"--allow-tool=polypack({t})" for t in agents.BOARD_TOOLS]
+
+
+def test_saved_commands_from_earlier_releases_are_upgraded():
+    old = agents.PREVIOUS["opencode"][0]
+    edited = old + ["--model", "x"]
+    assert agents.upgrade({"opencode": old, "agy": edited, "mine": ["x"]}) == {
+        "opencode": agents.launch_argv("opencode"), "agy": edited, "mine": ["x"]}
+    assert len(agents.PREVIOUS["codex"][0]) == len(agents.CODEX_LAUNCH) - 2
+
+
+def test_activity_reads_each_agents_events():
+    def render(event):
+        return activity.render_line(json.dumps(event))
+
+    assert render({"type": "text", "part": {"text": "ok"}}) == ["ok"]
+    assert render({"type": "tool_use", "part": {"tool": "shell", "state": {"input": {"command": "ls"}}}}) == ["> shell: ls"]
+    assert render({"type": "tool_use", "name": "terminal", "input": {"command": "ls"}}) == ["> terminal: ls"]
+    assert render({"type": "assistant.message", "data": {"content": "hi"}}) == ["hi"]
+    assert render({"type": "session.start", "data": {}}) == []
+    assert render({"event": "step_update", "step_update": {"step_type": "tool", "state": "ACTIVE", "tool_info": {
+        "parameters": {"ToolName": "memory_recall", "Arguments": {"query": "q"}}}}}) == ["> memory_recall: q"]
+
+
+def test_activity_joins_streamed_text(tmp_path):
+    path = activity.log_path(tmp_path, "h")
+    path.parent.mkdir(parents=True)
+    path.write_text('{"type": "text", "text": "1"}\n{"type": "text", "text": "0 items"}\n')
+    assert activity.tail(tmp_path, "h") == ["10 items"]
 
 
 def test_background_launcher_logs_output_and_passes_task(tmp_path):
