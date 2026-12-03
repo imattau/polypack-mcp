@@ -15,6 +15,8 @@ import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
+from . import routing
+
 SERVER_NAME = "polypack"
 TERMINAL = ["xdg-terminal-exec", "--app-id=org.omarchy.agent", "-e"]
 # Applies to dispatched runs only: permission prompts become desktop notifications.
@@ -22,8 +24,8 @@ CLAUDE_HOOKS = json.dumps({"hooks": {"PermissionRequest": [{"matcher": "*", "hoo
     {"type": "command", "command": "polypack-board permission-hook", "timeout": 600}]}]}})
 
 # Codex's background mode cannot ask, so dispatched runs pre-approve just what the board needs:
-# reading tasks, updating them and adding linked replies. Nothing that deletes.
-CODEX_BOARD_TOOLS = ("memory_recall", "memory_get", "graph_query", "memory_update", "memory_store_with_link")
+# reading tasks, updating them, adding linked replies and linking memories. Nothing that deletes.
+CODEX_BOARD_TOOLS = ("memory_recall", "memory_get", "graph_query", "memory_update", "memory_store_with_link", "memory_link")
 CODEX_LAUNCH = ["codex", "exec", "--json", "--sandbox", "workspace-write", "--skip-git-repo-check"]
 for _tool in CODEX_BOARD_TOOLS:
     CODEX_LAUNCH += ["-c", f'mcp_servers.{SERVER_NAME}.tools.{_tool}.approval_mode="approve"']
@@ -154,6 +156,26 @@ def _write(path: Path, data) -> None:
     temp.replace(path)
 
 
+RECORD_IDS = {"cursor-agent": "cursor"}  # usage records named differently from the agent
+
+
+def in_omarchy_panel(name: str) -> bool:
+    """The Omarchy Agents panel's own rule for showing an agent: it has usage, limits, a balance or a plan.
+
+    True when there are no usage records at all, so a system without the panel hides nothing.
+    """
+    directory = routing.usage_dir()
+    if not directory.is_dir() or not any(directory.glob("*.json")):
+        return True
+    try:
+        record = json.loads((directory / f"{RECORD_IDS.get(name, name)}.json").read_text())
+        counts = ("totalPrompts", "totalSessions", "activeDays", "todayPrompts", "todaySessions")
+        return bool(any((record.get(k) or 0) > 0 for k in counts) or record.get("limits") or record.get("accounts")
+                    or record.get("balance") is not None or (record.get("ready") is True and record.get("tierLabel")))
+    except (OSError, ValueError, TypeError, AttributeError):
+        return False
+
+
 def discover(installed=is_installed) -> list[dict]:
     enabled = _read(config_path(), {}).get("agents", {})
     ignored = set(_read(config_dir() / "ignored-agents.json", []))
@@ -165,7 +187,10 @@ def discover(installed=is_installed) -> list[dict]:
         row = {"name": name, "label": label, "installed": here, "supported": name in SUPPORTED,
                "connected": is_connected(name), "enabled": name in enabled, "ignored": name in ignored,
                "unguarded": name in SUPPORTED and SUPPORTED[name].unguarded}
-        row["offer"] = (here and row["supported"] and not row["unguarded"]
+        reported = in_omarchy_panel(name)
+        # What the settings screen shows; an enabled agent stays so that it can be removed.
+        row["listed"] = row["enabled"] or (here and row["supported"] and reported)
+        row["offer"] = (here and row["supported"] and reported and not row["unguarded"]
                         and not row["enabled"] and not row["ignored"])
         rows.append(row)
     return rows

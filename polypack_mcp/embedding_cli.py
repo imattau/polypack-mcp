@@ -264,6 +264,13 @@ def setup_model(
         ],
         check=True,
     )
+    # torch was installed alone to pin the CPU build; its own requirements come from the default index.
+    needs = subprocess.check_output(
+        [str(venv / "bin/python"), "-c", "from importlib.metadata import requires\n"
+         "print('\\n'.join(r for r in requires('torch') or [] if 'extra ==' not in r))"], text=True,
+    ).split("\n")
+    if needs := [n.strip() for n in needs if n.strip()]:
+        subprocess.run([pip, "install", *needs], check=True)
     subprocess.run(
         [pip, "install", "--upgrade", "--no-deps", "sentence-transformers>=3.0,<6"],
         check=True,

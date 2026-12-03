@@ -13,7 +13,7 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
-from . import activity, agents, permission, routing, signing
+from . import activity, agents, permission, routing, settings, signing
 from .caller import DEFAULT_URL, BoardError, McpCaller, is_connection_failure, unwrap_error
 from .core import Board, board_context
 from .protocol import PROTOCOL
@@ -56,6 +56,8 @@ def _parser() -> argparse.ArgumentParser:
     ag.add_argument("name", nargs="?")
     ag.add_argument("--no-permission-prompts", action="store_true",
                     help="with add: accept an agent that runs commands without asking")
+    se = sub.add_parser("settings", help="show settings, or change one: settings <key> <value>")
+    se.add_argument("key", nargs="?"); se.add_argument("value", nargs="?")
     act = sub.add_parser("activity", help="latest output of a task's background agent"); act.add_argument("task_id")
     sub.add_parser("permission-hook", help="Claude Code hook: ask about a permission request on the desktop")
     sub.add_parser("usage", help="how each enabled agent is ranked right now")
@@ -141,6 +143,19 @@ async def _run(args: argparse.Namespace) -> int:
         return 0
     if cmd == "agents":
         return _agents(args)
+    if cmd == "settings":
+        try:
+            if args.key:
+                if args.value is None:
+                    raise ValueError("usage: polypack-board settings <key> <value>")
+                settings.change(args.key, args.value, has_key=signing.load_key() is not None)
+            data = {**settings.show(), "kill": KILL_FILE.exists()}
+        except (ValueError, OSError, subprocess.TimeoutExpired) as exc:
+            print(f"error: {exc}", file=sys.stderr); return 1
+        _emit(args, data, "\n".join([f"{k}: {v}" for k, v in data["dispatcher"].items()]
+                                    + [f"semantic: {data['semantic']['state']} ({data['semantic']['detail']})",
+                                       f"kill switch: {'on' if data['kill'] else 'off'}"]))
+        return 0
     if cmd == "permission-hook":
         return await _permission_hook(args)
     if cmd == "activity":

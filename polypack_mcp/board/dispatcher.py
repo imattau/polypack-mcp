@@ -20,7 +20,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Protocol
 
-from . import activity, agents, routing, signing
+from . import activity, agents, librarian, routing, signing
 from .caller import DEFAULT_URL, BoardError, ConflictError, McpCaller, is_connection_failure, unwrap_error
 from .cli import KILL_FILE
 from .core import CANCELLED, CLAIMED, OPEN, PAUSED, Board, board_context
@@ -45,6 +45,7 @@ class Config:
     allow_unapproved: bool = False
     routing: str = "pace"  # or "rotate"
     track_exit: bool = False  # True only if the launch command stays alive while the agent works
+    librarian_hours: float = 0  # check the store this often and run a librarian task if needed; 0 is off
 
     @classmethod
     def load(cls, path: Path = CONFIG_PATH) -> "Config":
@@ -112,6 +113,15 @@ def build_prompt(context: str, task: dict, owner: str, steers: list[dict]) -> st
     return "\n".join(lines)
 
 
+def restrict(template: list[str]) -> list[str]:
+    """Take destructive memory tools away from a librarian run, where the agent allows it."""
+    if "claude" not in template or "--" not in template:
+        return template
+    at = template.index("--")
+    tools = ",".join(f"mcp__{agents.SERVER_NAME}__{t}" for t in librarian.FORBIDDEN_TOOLS)
+    return template[:at] + ["--disallowedTools", tools] + template[at:]
+
+
 @dataclass
 class Running:
     handle: Handle
@@ -162,11 +172,19 @@ class Dispatcher:
             self.log("terminated", task=r.task_id, reason=reason)
         self.running.clear()
 
-    def pick_agent(self, task: dict) -> str:
+    def eligible(self, task: dict) -> list[str]:
+        names = [n for n in self.config.agents if n != "default"] or list(self.config.agents)
+        if task["metadata"].get(librarian.NAME):  # runs unattended and unapproved: never an agent that cannot ask
+            names = [n for n in names if not (n in agents.SUPPORTED and agents.SUPPORTED[n].unguarded)]
+        return names
+
+    def pick_agent(self, task: dict) -> str | None:
+        names = self.eligible(task)
         hint = task["metadata"].get("agent")
         if hint in self.config.agents:
             return hint
-        names = [n for n in self.config.agents if n != "default"] or ["default"]
+        if not names:
+            return None
         self.rotation += 1
         return names[(self.rotation - 1) % len(names)]
 
@@ -174,8 +192,11 @@ class Dispatcher:
         """The agent for a task and why; None means wait."""
         hint = task["metadata"].get("agent")
         if self.router is None or self.config.routing != "pace":
-            return self.pick_agent(task), ""
-        names = [n for n in self.config.agents if n != "default"] or ["default"]
+            agent = self.pick_agent(task)
+            return agent, "" if agent else "waiting: no enabled agent may run this task"
+        names = self.eligible(task)
+        if not names:
+            return None, "waiting: no enabled agent may run this task"
         if hint in self.config.agents:
             names = [hint]
         busy: dict[str, int] = {}
@@ -240,6 +261,14 @@ class Dispatcher:
         # 2. housekeeping
         for project, board in boards.items():
             stats["expired"] += len(await board.expire_leases(now, self.config.max_attempts))
+        if self.config.librarian_hours > 0 and self.key and boards:
+            try:
+                made = await librarian.run_if_due(next(iter(boards.values())), self.state_dir / "librarian.json",
+                                                  now, self.config.librarian_hours * 3600)
+                if made:
+                    self.log("librarian_task", task=made["id"])
+            except BoardError as exc:
+                self.log("librarian_failed", error=str(exc))
 
         # 3. launch within budget
         claimed = 0
@@ -270,6 +299,8 @@ class Dispatcher:
                 steers = [s for s in await board.pending_steers(task["id"]) if s["verified"]]
                 self.delivered.update(s["id"] for s in steers)
                 prompt = build_prompt(board.context, task, owner, steers)
+                if task["metadata"].get(librarian.NAME):
+                    template = restrict(template)
                 argv = [part.replace("{prompt}", prompt) for part in template]
                 cwd = os.path.expanduser(self.config.projects[project].get("cwd", "")) or None
                 try:

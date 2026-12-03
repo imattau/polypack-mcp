@@ -132,3 +132,30 @@ usage` shows the current ranking. This ranks agents, not the models inside them.
 - Push updates for the board UI; the CLI is polled.
 - The Omarchy shell plugin. It should call `polypack-board --json ...`; whether third-party QML plugins can use a
   text input is untested.
+
+## Librarian
+
+Set `"librarian_hours": 24` in the dispatcher config to have the store checked once a day (off by default). The check
+uses no model: it looks across contexts (not archives) for memories not seen before, board replies linked to nothing,
+finished tasks with no reply and identical memories. If there is something new, one librarian task is created and
+signed with your key, so it runs **without waiting for approval**. Pace routing picks the agent; agents with no
+permission prompts are never chosen.
+
+If the server has semantic retrieval enabled (`polypack-mcp embeddings setup qwen3`), the task also lists unlinked
+memories that are close in meaning, including across contexts, for the agent to judge as duplicate, related,
+contradictory or outdated. Without it only identical text is detected, and the task says so.
+
+The librarian is told to add only links and summaries and to report anything else to you. Claude Code runs without
+the delete, unlink, suppress, supersede and consolidate tools. Codex can use only its pre-approved tools, which include
+`memory_link` and `memory_update` (needed to claim and finish tasks), so for Codex "never rewrite" is an instruction,
+as it is for the other agents. At most 100 memories per context are checked, and memories with no context are not.
+
+## Settings
+
+`polypack-board settings` shows the dispatcher limits, routing, librarian, semantic search and kill switch;
+`polypack-board settings <key> <value>` changes `routing`, `max_concurrent`, `max_launches_per_hour`, `librarian` or
+`semantic`. Turning semantic search on runs the model setup in the background (`systemd-run`). The board's settings
+screen uses these.
+
+Offers and the settings screen list only agents the Omarchy Agents panel itself shows (those with usage, limits, a
+balance or a plan), plus any already enabled. `polypack-board agents` still lists everything installed.

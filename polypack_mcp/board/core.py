@@ -107,9 +107,10 @@ class Board:
 
     # -- writing ---------------------------------------------------------
     async def create_task(self, text: str, *, priority: int = 0, agent: str | None = None,
-                          created_by: str = "human", context: str | None = None) -> dict:
+                          created_by: str = "human", context: str | None = None,
+                          extra: dict | None = None) -> dict:
         meta: dict[str, Any] = {"kind": "task", "status": OPEN, "priority": priority, "attempts": 0,
-                                "created_by": created_by}
+                                "created_by": created_by, **(extra or {})}
         if agent:
             meta["agent"] = agent
         return await self.caller.call("memory_store", content=TASK_PREFIX + text, memory_class="episodic",

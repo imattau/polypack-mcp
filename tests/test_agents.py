@@ -16,6 +16,7 @@ newthing) agent="newthing"; name="New Thing" ;;
 @pytest.fixture
 def home(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.delenv("XDG_STATE_HOME", raising=False)
     monkeypatch.setenv("POLYPACK_BOARD_CONFIG", str(tmp_path / "board/dispatcher.json"))
     monkeypatch.setattr(agents, "catalog", lambda: agents.parse_catalog(SCRIPT))
     return tmp_path
@@ -98,3 +99,15 @@ def test_hermes_marker_only_matches_under_mcp_servers(home):
     assert agents.is_connected("hermes")
     config.write_text("mcp_servers:\n  ncc:\n    url: a\nother:\n  polypack:\n")
     assert not agents.is_connected("hermes")
+
+
+def test_only_agents_omarchy_reports_are_listed_or_offered(home, monkeypatch, tmp_path):
+    usage = tmp_path / "usage"
+    usage.mkdir()
+    monkeypatch.setattr(agents.routing, "usage_dir", lambda: usage)
+    (usage / "claude.json").write_text(json.dumps({"limits": [{"label": "x"}]}))
+    (usage / "agy.json").write_text(json.dumps({"ready": False, "limits": [], "totalPrompts": 0}))
+    rows = {r["name"]: r for r in agents.discover(here)}
+    assert rows["claude"]["listed"] and rows["claude"]["offer"]
+    assert not rows["agy"]["listed"] and not rows["agy"]["offer"]
+    assert not rows["newthing"]["listed"]
