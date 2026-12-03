@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+# Builds the npack package (https://github.com/imattau/npack) for this repo.
+# Usage: packaging/npk/build.sh VERSION PUBLISHER OUTPUT_DIR
+set -euo pipefail
+version="${1:?usage: $0 VERSION PUBLISHER OUTPUT_DIR}"
+publisher="${2:?usage: $0 VERSION PUBLISHER OUTPUT_DIR}"
+out="$(mkdir -p "${3:?usage: $0 VERSION PUBLISHER OUTPUT_DIR}" && cd "$3" && pwd)"
+repo="$(cd "$(dirname "$0")/../.." && pwd)"
+work="$(mktemp -d)"
+trap 'rm -rf -- "$work"' EXIT
+root="$work/root"
+
+# Self-contained: a relocatable CPython (via uv) with the server and its dependencies,
+# so the package does not depend on the host's Python version.
+UV_PYTHON_INSTALL_DIR="$work/python" uv python install 3.12
+src="$(find "$work/python" -mindepth 1 -maxdepth 1 -type d -name 'cpython-*' | head -1)"
+test -n "$src"
+mkdir -p "$root/bin" "$root/share/polypack-mcp"
+cp -a "$src" "$root/share/polypack-mcp/python"
+py="$root/share/polypack-mcp/python/bin/python3"
+uv pip install --python "$py" --target "$root/share/polypack-mcp/lib" "$repo[polypack]"
+find "$root/share/polypack-mcp" -name __pycache__ -type d -prune -exec rm -rf {} +
+rm -rf -- "$root/share/polypack-mcp/lib/bin"
+
+cat > "$root/bin/polypack-mcp" <<'LAUNCHER'
+#!/bin/sh
+set -e
+base="$(dirname "$(readlink -f "$0")")/../share/polypack-mcp"
+export PYTHONPATH="$base/lib${PYTHONPATH:+:$PYTHONPATH}"
+export PYTHONDONTWRITEBYTECODE=1
+exec "$base/python/bin/python3" -m polypack_mcp.server "$@"
+LAUNCHER
+chmod 0755 "$root/bin/polypack-mcp"
+mkdir -p "$root/share/icons/hicolor/scalable/apps"
+cp "$repo/docs/assets/logo-mark.svg" "$root/share/icons/hicolor/scalable/apps/polypack-mcp.svg"
+
+artifact="polypack-mcp-$version-linux-x86_64.npk"
+mkdir -p "$root/.npack"
+jq -n --arg publisher "$publisher" --arg version "$version" --arg artifact "$artifact" \
+  --arg date "$(date -u +%F)" \
+  '{publisher:$publisher,name:"polypack-mcp",version:$version,artifact:$artifact,sha256:"",
+    dependencies:[],conflicts:[],os:"linux",arch:"x86_64",format:"npk",runtime_requires:[],provides:[],
+    app:({summary:"Persistent adaptive memory MCP server",description:"Polypack memory server for MCP clients such as Codex and Claude.",homepage:"https://github.com/imattau/polypack-mcp",license:"MIT",categories:["Development","AI"],support_url:"https://github.com/imattau/polypack-mcp/issues",icon:"share/icons/hicolor/scalable/apps/polypack-mcp.svg"} + {release_date:$date})}' > "$root/.npack/manifest.json"
+
+npack pack "$root" --output "$out/$artifact"
+npack manifest "$out/$artifact" --output "$out/${artifact%.npk}.manifest.json"
+npack verify "$out/${artifact%.npk}.manifest.json"
+echo "packed $out/$artifact"
