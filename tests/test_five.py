@@ -65,3 +65,14 @@ def test_the_skill_installs_updates_and_leaves_other_files_alone(tmp_path):
     assert ours.read_text() == skill.TEXT
     skill.remove(tmp_path)
     assert not ours.exists() and theirs.read_text() == "mine"
+
+
+def test_approving_what_needs_no_approval_says_so():
+    from test_board import run_board
+
+    async def fn(board):
+        waiting = await board.create_task("from an agent", created_by="agent")
+        assert await board.nothing_to_approve(waiting["id"]) == ""
+        await board.approve(waiting["id"])
+        assert "send the task a message" in await board.nothing_to_approve(waiting["id"])
+    run_board(fn)

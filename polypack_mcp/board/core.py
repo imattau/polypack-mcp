@@ -306,6 +306,16 @@ class Board:
 
         return await self._cas(task_id, mutate, retries=5)
 
+    async def nothing_to_approve(self, task_id: str) -> str:
+        """Why approving would change nothing, to be said instead of seeming to work; "" if it would."""
+        task = await self.get_task(task_id)
+        if not self.is_approved(task):
+            return ""
+        why = "Nothing to approve: this task is already approved and has no plan waiting."
+        if task["metadata"].get("status") == CLAIMED:
+            return why + " An agent is working on it; if it writes a plan, approve it then."
+        return why + " To have an agent do something more, send the task a message."
+
     def is_approved(self, task: dict) -> bool:
         approval = task["metadata"].get("approval")
         if not isinstance(approval, dict):

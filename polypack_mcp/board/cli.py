@@ -239,6 +239,8 @@ async def _run(args: argparse.Namespace) -> int:
         elif cmd == "approve":
             plan = await plans.pending_plan(board, args.task_id)
             if plan is None:
+                if why := await board.nothing_to_approve(args.task_id):
+                    raise BoardError(why)
                 t = await board.approve(args.task_id)
                 _emit(args, t, f"approved {t['id']}")
             elif not args.plan:

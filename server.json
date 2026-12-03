@@ -19,12 +19,12 @@
       "theme": "dark"
     }
   ],
-  "version": "0.1.49",
+  "version": "0.1.50",
   "packages": [
     {
       "registryType": "pypi",
       "identifier": "polypack-mcp",
-      "version": "0.1.49",
+      "version": "0.1.50",
       "transport": {
         "type": "stdio"
       }
