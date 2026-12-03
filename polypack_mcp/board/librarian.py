@@ -13,7 +13,7 @@ import re
 from pathlib import Path
 
 from .caller import BoardError
-from .core import DONE, FINISHED, LIST_LIMIT, Board, project_from_context
+from .core import BLANK_TASK, DONE, FINISHED, LIST_LIMIT, TASK_PREFIX, Board, project_from_context
 
 NAME = "librarian"
 SHOWN = 30  # most ids of each kind listed in one task
@@ -99,8 +99,12 @@ async def survey(caller, own_tasks: set[str]) -> tuple[dict[str, str], dict[str,
 async def similar_pairs(caller, ids: list[str], material: dict[str, str]) -> list[tuple[str, str, float]] | None:
     """Unlinked memories that mean much the same as one of `ids`; None if the server has no embeddings."""
     pairs: dict[frozenset, tuple[str, str, float]] = {}
+    # Blank tasks all carry the same sentence; the first message, a memory of its own, is what gets compared.
+    blank = TASK_PREFIX + BLANK_TASK
     for key in ids:
         memory = await caller.call("memory_get", memory_id=key)
+        if memory["content"] == blank:
+            continue
         # The same text shape the server embeds when it stores a memory.
         found = (await caller.call("memory_recall", query=f"context: {material[key]}\ncontent: {memory['content']}",
                                    limit=8))["items"]
@@ -111,7 +115,8 @@ async def similar_pairs(caller, ids: list[str], material: dict[str, str]) -> lis
         for item in found:
             other = item["id"]
             cosine = item.get("scoreComponents", {}).get("semantic", 0) / SEMANTIC_WEIGHT
-            if other != key and other in material and other not in linked and cosine >= SIMILAR:
+            if (other != key and other in material and other not in linked and cosine >= SIMILAR
+                    and item.get("content") != blank):
                 pairs.setdefault(frozenset((key, other)), (key, other, cosine))
     return sorted(pairs.values(), key=lambda p: -p[2])
 

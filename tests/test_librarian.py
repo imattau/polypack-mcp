@@ -1,5 +1,6 @@
 import asyncio
 
+from polypack_mcp.board.core import BLANK_TASK, TASK_PREFIX
 from polypack_mcp.board import agents, librarian
 from polypack_mcp.board.dispatcher import restrict
 
@@ -80,3 +81,15 @@ def test_similar_unlinked_memories_are_paired_once():
 def test_without_embeddings_it_says_so():
     caller = Recall([{"id": "b", "scoreComponents": {"lexical": 0.4}}])
     assert asyncio.run(librarian.similar_pairs(caller, ["a"], {"a": "x", "b": "x"})) is None
+
+
+def test_blank_task_placeholder_is_not_compared():
+    class Blank(Recall):
+        async def call(self, name, **kw):
+            if name == "memory_get" and kw["memory_id"] == "a":
+                return {"content": TASK_PREFIX + BLANK_TASK}
+            return await super().call(name, **kw)
+
+    caller = Blank([{**hit("c", 0.9), "content": TASK_PREFIX + BLANK_TASK}, hit("d", 0.9)])
+    pairs = asyncio.run(librarian.similar_pairs(caller, ["a", "b"], {k: "ctx" for k in "abcd"}))
+    assert [p[:2] for p in pairs] == [("b", "d")]
