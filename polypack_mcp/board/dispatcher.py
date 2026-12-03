@@ -21,22 +21,24 @@ from pathlib import Path
 from typing import Any, Callable, Protocol
 from urllib.parse import urlsplit
 
-from . import activity, agents, librarian, plans, routing, signing
+from . import activity, agents, librarian, permission, plans, routing, signing, skill
 from .caller import DEFAULT_URL, BoardError, ConflictError, McpCaller, is_connection_failure, unwrap_error
 from .cli import KILL_FILE
-from .core import BLOCKED, CANCELLED, CLAIMED, OPEN, PAUSED, Board, board_context
+from .core import BLOCKED, CANCELLED, CLAIMED, OPEN, PAUSED, Board, board_context, DONE
 from .protocol import PROTOCOL
 
 STATE_DIR = Path(os.environ.get("POLYPACK_BOARD_STATE", "~/.local/state/polypack-board")).expanduser()
 CONFIG_PATH = Path(os.environ.get("POLYPACK_BOARD_CONFIG", "~/.config/polypack-board/dispatcher.json")).expanduser()
-DEFAULT_COMMAND = ["omarchy", "agent", "prompt", "{prompt}"]
+# Earlier releases launched this when no agent had been added. It starts the default agent with its
+# permission prompts switched off, so it is never run now, not even from a saved config.
+UNSAFE_FALLBACK = ["omarchy", "agent", "prompt", "{prompt}"]
 
 
 @dataclass
 class Config:
     url: str = DEFAULT_URL
     projects: dict[str, dict[str, Any]] = field(default_factory=dict)  # allow-list: name -> {"cwd": ...}
-    agents: dict[str, list[str]] = field(default_factory=lambda: {"default": DEFAULT_COMMAND})
+    agents: dict[str, list[str]] = field(default_factory=dict)
     max_concurrent: int = 2
     max_launches_per_hour: int = 6
     launch_limit: bool = True  # False lifts the hourly cap; max_concurrent still applies
@@ -56,7 +58,7 @@ class Config:
         data = json.loads(Path(path).expanduser().read_text())
         known = {k: v for k, v in data.items() if k in cls.__dataclass_fields__}
         cfg = cls(**known)
-        cfg.agents = agents.upgrade(cfg.agents)
+        cfg.agents = agents.upgrade({k: v for k, v in cfg.agents.items() if v != UNSAFE_FALLBACK})
         if not cfg.projects:
             raise SystemExit("config has no projects: the dispatcher serves only allow-listed projects")
         return cfg
@@ -208,6 +210,11 @@ class Dispatcher:
         self.rotation += 1
         return names[(self.rotation - 1) % len(names)]
 
+    def _nobody(self) -> str:
+        if not self.config.agents:
+            return "waiting: no agents have been added. Add one in Settings or with `polypack-board agents add <name>`."
+        return "waiting: no enabled agent may run this task"
+
     def choose(self, task: dict, now: float) -> tuple[str | None, str]:
         """The agent for a task and why; None means wait."""
         hint = task["metadata"].get("agent")
@@ -219,10 +226,10 @@ class Dispatcher:
             if task["metadata"].get("parent") and hint not in self.config.agents and names:
                 return plans.turn_order(task, names)[0], ""
             agent = self.pick_agent(task)
-            return agent, "" if agent else "waiting: no enabled agent may run this task"
+            return agent, "" if agent else self._nobody()
         names = self.eligible(task)
         if not names:
-            return None, "waiting: no enabled agent may run this task"
+            return None, self._nobody()
         turns = bool(task["metadata"].get("parent")) and hint not in self.config.agents
         if hint in self.config.agents:
             names = [hint]
@@ -247,8 +254,8 @@ class Dispatcher:
             best = next(usable[n] for n in plans.turn_order(task, names) if n in usable)
             ranked = [best] + [u for u in ranked if u.name != best.name]
         why = f"{best.name}: {'pinned, ' if hint == best.name else ''}{'its turn, ' if turns else ''}{best.detail}"
-        others = [f"{u.name} {u.pace:+.2f}" if u.state == "ok" else f"{u.name} unmeasured" for u in ranked[1:]]
-        skipped = [f"{n} full" for n in names if n not in {u.name for u in ranked}]
+        others = [f"{u.name} {u.pace:+.2f}" if u.state == "ok" else f"{u.name} unmeasured: {u.detail}" for u in ranked[1:]]
+        skipped = [f"{n} full: {self.router.read(n, now).detail}" for n in names if n not in {u.name for u in ranked}]
         if others or skipped:
             why += f" (others: {', '.join(others + skipped)})"
         return best.name, why
@@ -259,6 +266,30 @@ class Dispatcher:
             await board.reply(task_id, "dispatcher", text)
         except (ConflictError, BoardError) as exc:
             self.log("note_failed", task=task_id, error=str(exc))
+
+    async def _announce(self, boards: dict[str, Board]) -> None:
+        """Tell the human when a task becomes blocked, or one they wrote is finished."""
+        path = self.state_dir / "statuses.json"
+        try:
+            seen = json.loads(path.read_text())
+        except (OSError, ValueError):
+            seen = None  # first run: remember how things are, announce nothing old
+        now_seen = dict(seen or {})  # archived tasks are remembered, so restoring one is not news
+        for board in boards.values():
+            for task in await board.list_tasks():
+                meta, status = task["metadata"], task["metadata"].get("status")
+                now_seen[task["id"]] = status
+                if seen is None or seen.get(task["id"]) == status or meta.get(librarian.NAME) or meta.get("draft"):
+                    continue
+                title = meta.get("title") or task["content"][7:150]
+                if status == BLOCKED and not (meta.get("children") or meta.get("ask_all")):
+                    planned = await plans.pending_plan(board, task["id"])
+                    self.notify("A plan is waiting for your approval" if planned else "A task is blocked", title)
+                elif status == DONE and meta.get("created_by") == "human" and not meta.get("parent"):
+                    self.notify("Your task is finished", title)
+        if now_seen != seen:
+            self.state_dir.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps(now_seen))
 
     async def cycle(self, now: float | None = None) -> dict[str, int]:
         now = time.time() if now is None else now
@@ -288,8 +319,6 @@ class Dispatcher:
                 self.log("terminated", task=task_id, reason=status); del self.running[task_id]
             elif status != CLAIMED or task["metadata"].get("owner") != run.owner:
                 del self.running[task_id]  # finished, handed off or reassigned
-                if status == BLOCKED and self.notify and await plans.pending_plan(board, task_id):
-                    self.notify("A plan is waiting for your approval", task["content"][7:150])
             elif exited:
                 await board.expire_leases(now, self.config.max_attempts, force=frozenset({task_id}))
                 self.log("agent_exited_early", task=task_id); del self.running[task_id]
@@ -325,6 +354,8 @@ class Dispatcher:
                 await self._note(board, task["id"], f"The claim by {had} lapsed; the task is {then}.")
             for task_id in await plans.close_finished(board):
                 self.log("split_task_finished", task=task_id)
+        if self.notify:
+            await self._announce(boards)
         if self.config.librarian_hours > 0 and self.key and boards:
             try:
                 made = await librarian.run_if_due(next(iter(boards.values())), self.state_dir / "librarian.json",
@@ -412,7 +443,7 @@ def reload_config(config: Config, path: Path, seen: float) -> tuple[Config, floa
 
 def desktop_notice(title: str, body: str) -> None:
     try:
-        subprocess.run(["notify-send", "--app-name=Polypack Board", "--", title, body], timeout=10)
+        subprocess.run(["notify-send", "--app-name=Polypack Board", "--", title, permission.markup(body[:150])], timeout=10)
     except (OSError, subprocess.TimeoutExpired) as exc:
         print(f"notification failed: {exc}", file=sys.stderr, flush=True)
 
@@ -450,6 +481,10 @@ async def serve(config: Config, once: bool = False, path: Path | None = None) ->
         raise SystemExit("no human signing key; run `polypack-board init-key` (or set allow_unapproved)")
     dispatcher: Dispatcher | None = None
     seen, checked, refreshed = 0.0, 0.0, 0.0
+    try:
+        skill.refresh()  # a skill the human installed stays in step with these commands
+    except OSError as exc:
+        print(f"skill not refreshed: {exc}", file=sys.stderr, flush=True)
     if not await wait_for_server(config.url):
         print(f"polypack-mcp is not answering at {config.url}; will keep trying", file=sys.stderr, flush=True)
     while True:

@@ -38,9 +38,11 @@ def markup(text: str) -> str:
 
 
 def notify(title: str, body: str, actions: dict[str, str], seconds: float) -> str:
-    argv = ["notify-send", "--app-name=Polypack Board", "--urgency=critical"]
+    # Sent as a bare notify-send critical alert, with no app name: Omarchy lets those through Do Not
+    # Disturb, and an unseen request would only run out and be denied.
+    argv = ["notify-send", "--urgency=critical"]
     argv += [f"--action={key}={label}" for key, label in actions.items()]
-    done = subprocess.run(argv + ["--", title, markup(body)], capture_output=True, text=True, timeout=seconds)
+    done = subprocess.run(argv + ["--", f"Polypack Board: {title}", markup(body)], capture_output=True, text=True, timeout=seconds)
     return done.stdout.strip()
 
 

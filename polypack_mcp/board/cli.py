@@ -13,7 +13,7 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
-from . import activity, agents, permission, plans, routing, settings, signing
+from . import activity, agents, permission, plans, routing, settings, signing, skill
 from .caller import DEFAULT_URL, BoardError, McpCaller, is_connection_failure, unwrap_error
 from .core import Board, board_context
 from .protocol import PROTOCOL
@@ -59,6 +59,8 @@ def _parser() -> argparse.ArgumentParser:
     ar.add_argument("task_id", nargs="?")
     ar.add_argument("--older-than", type=int, default=86400, help="without a task: age in seconds (default a day)")
     sub.add_parser("protocol", help="print the agent protocol block for ~/.agents/AGENTS.md")
+    sk = sub.add_parser("skill", help="a skill that teaches agents these commands: status, install or remove")
+    sk.add_argument("action", nargs="?", choices=("status", "install", "remove"), default="status")
     sub.add_parser("init-key", help="create the human signing key")
     ag = sub.add_parser("agents", help="list, add, remove or ignore the agents Omarchy manages")
     ag.add_argument("action", nargs="?", choices=("list", "add", "remove", "ignore"), default="list")
@@ -139,6 +141,10 @@ async def _run(args: argparse.Namespace) -> int:
     cmd = args.cmd
     if cmd == "protocol":
         print(PROTOCOL.format(context=context)); return 0
+    if cmd == "skill":
+        rows = {"install": skill.install, "remove": skill.remove, "status": skill.status}[args.action]()
+        _emit(args, rows, "\n".join(f"{state:14} {path}" for path, state in rows.items()))
+        return 0
     if cmd == "init-key":
         existed = signing.DEFAULT_KEY_PATH.exists(); signing.load_key(create=True)
         print(f"{'Key already exists' if existed else 'Created'}: {signing.DEFAULT_KEY_PATH}"); return 0
@@ -148,7 +154,11 @@ async def _run(args: argparse.Namespace) -> int:
         ranked = router.rank(names, now)
         rows = ranked + [router.read(n, now) for n in names if n not in {u.name for u in ranked}]
         _emit(args, [asdict(u) for u in rows],
-              "\n".join(f"{u.name:10} {u.state:8} {u.detail}" for u in rows) or "(no agents enabled)")
+              "\n".join(f"{number}. {u.name:10} {u.state:8} {u.detail}" if u in ranked else
+                        f"-  {u.name:10} skipped: {u.state}, {u.detail}"
+                        for number, u in enumerate(rows, 1))
+              + "\nNext launch goes to 1. Measured agents are ordered by spare pace; unmeasured ones follow, in turns."
+              if rows else "(no agents added)")
         return 0
     if cmd == "agents":
         return _agents(args)

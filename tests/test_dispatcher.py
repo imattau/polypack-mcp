@@ -169,7 +169,7 @@ def test_full_agents_make_a_task_wait_and_say_why_once(tmp_path):
             task = await board.create_task("x")
             await board.approve(task["id"])
             launcher = FakeLauncher()
-            dispatcher = Dispatcher(Config(projects={"demo": {}}), board.caller, KEY, launcher,
+            dispatcher = Dispatcher(Config(projects={"demo": {}}, agents={"default": ["agent", "{prompt}"]}), board.caller, KEY, launcher,
                                     tmp_path / "kill", tmp_path / "state", router=Full(tmp_path))
             await dispatcher.cycle()
             await dispatcher.cycle()

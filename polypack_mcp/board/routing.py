@@ -68,8 +68,13 @@ def judge(name: str, record: object, now: float) -> Usage:
 
     if not isinstance(record, dict):
         return unknown("no usage record")
-    if not record.get("ready") or record.get("limitsStale"):
-        return unknown("usage not ready or stale")
+    # Omarchy's own words, when it has any, say why (signed out, no plan, ...).
+    said = " ".join(str(record.get("usageStatusText") or record.get("authHelpText") or "").split())[:80]
+    because = f" ({said})" if said else ""
+    if not record.get("ready"):
+        return unknown("usage not ready" + because)
+    if record.get("limitsStale"):
+        return unknown("usage limits are stale" + because)
     updated = timestamp(record.get("updatedAt"))
     if updated is None or now - updated > MAX_AGE:
         return unknown("usage record is old")
@@ -93,7 +98,7 @@ def judge(name: str, record: object, now: float) -> Usage:
     if full:
         return Usage(name, "full", detail=", ".join(full), resets_at=max(full_until) if full_until else None)
     if not windows:
-        return unknown("no limits reported")
+        return unknown("no limits reported" + because)
     if not dated:  # all-zero limits with no reset times say nothing about what is left
         return unknown("limits have no reset times")
     pace, used, label = min(windows)

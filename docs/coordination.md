@@ -86,9 +86,9 @@ launches agents for open, **human-approved** tasks while under the concurrency a
 - Unsigned or wrongly signed steers are shown as UNVERIFIED and never put in a prompt.
 - **Limits:** agents run as your Unix user, so they can read the signing key. The signature stops accidental forgery
   and naive prompt injection, not a determined agent. Real attribution needs per-client tokens in polypack-mcp.
-  `omarchy agent prompt` runs agents in auto-approve mode; a board task is therefore code execution on your machine,
-  which is why approval and the allow-list exist.
-- By default process exit is ignored (`track_exit: false`), because launchers such as `omarchy agent prompt` may start a
+  A board task is code execution on your machine, which is why approval and the allow-list exist. With no agents added
+  nothing is launched; `omarchy agent prompt`, which switches permission prompts off, is never used.
+- By default process exit is ignored (`track_exit: false`), because a launcher may start a
   terminal and return at once; lease expiry decides when a task is abandoned. Set `track_exit` only if your launch
   command stays alive while the agent works.
 
@@ -208,3 +208,8 @@ A permission request is recorded on the task's thread as the tool's name and the
 for a notification is written to a private file while you read it, and removed once you answer. A message that will
 not start an agent (paused, waiting on sub-tasks, unapproved) gets a note saying so. A cancelled step no longer holds
 up the steps after it.
+
+Permission requests are sent as bare critical `notify-send` alerts so that Do Not Disturb does not hide them. The
+dispatcher also announces (quietly, so Do Not Disturb applies) a task that becomes blocked and a finished task you
+wrote. `polypack-board usage` lists agents in launch order with the reason for any that are unmeasured or skipped.
+`polypack-board skill install` gives agents a short skill with the board commands; `skill remove` deletes it.
