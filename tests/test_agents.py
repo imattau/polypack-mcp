@@ -68,3 +68,33 @@ def test_each_offer_is_announced_once(home, tmp_path):
     rows = agents.discover(here)
     assert len(agents.new_offers(tmp_path / "state", rows)) == 2
     assert agents.new_offers(tmp_path / "state", rows) == []
+
+
+def test_agents_without_permission_prompts_need_explicit_consent(home, monkeypatch):
+    def run(argv, **_):
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    monkeypatch.setattr(agents, "catalog", lambda: {"pi": ("Pi", "pi")})
+    row = agents.discover(here)[0]
+    assert row["unguarded"] and not row["offer"]
+    with pytest.raises(ValueError, match="no permission prompts"):
+        agents.add("pi", "http://x/mcp/", run, here)
+    assert not agents.config_path().exists()
+    agents.add("pi", "http://x/mcp/", run, here, allow_unguarded=True)
+    assert "pi" in json.loads(agents.config_path().read_text())["agents"]
+
+
+def test_amp_prompt_is_never_part_of_the_shell_script():
+    argv = agents.launch_argv("amp")
+    assert argv[-1] == "{prompt}" and sum("{prompt}" in part for part in argv) == 1
+
+
+def test_hermes_marker_only_matches_under_mcp_servers(home):
+    config = home / ".hermes/config.yaml"
+    config.parent.mkdir()
+    config.write_text("other:\n  polypack:\n    x: 1\n")
+    assert not agents.is_connected("hermes")
+    config.write_text("mcp_servers:\n  ncc:\n    url: a\n\n  polypack:\n    url: b\n")
+    assert agents.is_connected("hermes")
+    config.write_text("mcp_servers:\n  ncc:\n    url: a\nother:\n  polypack:\n")
+    assert not agents.is_connected("hermes")

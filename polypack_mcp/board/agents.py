@@ -37,6 +37,7 @@ class Support:
     config: str                    # the agent's config file, relative to HOME
     marker: str                    # regex that matches once the server is registered
     background: bool = False       # runs without a window
+    unguarded: bool = False        # the agent has no permission prompts at all
 
 
 SUPPORTED = {
@@ -53,6 +54,22 @@ SUPPORTED = {
     "agy": Support(["agy", "--prompt-interactive={prompt}"],
                    ["agy", "mcp", "add", SERVER_NAME, "{url}"],
                    ".gemini/config/mcp_config.json", rf'"{SERVER_NAME}"\s*:\s*\{{'),
+    "amp": Support(["bash", "-c", 'printf "%s\\n" "$1" | exec amp', "amp", "{prompt}"],  # reads its first message from stdin
+                   ["amp", "mcp", "add", SERVER_NAME, "{url}"],
+                   ".config/amp/settings.json", rf'"{SERVER_NAME}"\s*:\s*\{{'),
+    "copilot": Support(["copilot", "--interactive={prompt}"],
+                       ["copilot", "mcp", "add", "--transport", "http", SERVER_NAME, "{url}"],
+                       ".copilot/mcp-config.json", rf'"{SERVER_NAME}"\s*:\s*\{{'),
+    "hermes": Support(["env", "-u", "HERMES_SESSION_SOURCE", "hermes", "chat", "--tui", "--query={prompt}"],
+                      ["hermes", "config", "set", f"mcp_servers.{SERVER_NAME}.url", "{url}"],
+                      ".hermes/config.yaml", rf'(?m)^mcp_servers:[ \t]*\n(?:(?:[ \t#].*)?\n)*?[ \t]+{SERVER_NAME}:'),
+    "pi": Support(["pi", "--", "{prompt}"],
+                  ["pi", "mcp", "add", SERVER_NAME, "--url", "{url}"],
+                  ".pi/agent/mcp.json", rf'"{SERVER_NAME}"\s*:\s*\{{', unguarded=True),
+    "openclaw": Support(["omarchy-launch-openclaw", "--tui", "--message", "{prompt}"],
+                        ["openclaw", "mcp", "add", SERVER_NAME, "--url", "{url}", "--transport", "streamable-http",
+                         "--no-probe"],
+                        ".openclaw/openclaw.json", rf'"{SERVER_NAME}"\s*:\s*\{{', unguarded=True),
 }
 FALLBACK = {"claude": ("Claude Code", "claude"), "codex": ("Codex", "codex"),
             "opencode": ("OpenCode", "opencode"), "agy": ("Antigravity", "antigravity-cli")}
@@ -146,18 +163,23 @@ def discover(installed=is_installed) -> list[dict]:
         if not here and name not in enabled:
             continue
         row = {"name": name, "label": label, "installed": here, "supported": name in SUPPORTED,
-               "connected": is_connected(name), "enabled": name in enabled, "ignored": name in ignored}
-        row["offer"] = here and row["supported"] and not row["enabled"] and not row["ignored"]
+               "connected": is_connected(name), "enabled": name in enabled, "ignored": name in ignored,
+               "unguarded": name in SUPPORTED and SUPPORTED[name].unguarded}
+        row["offer"] = (here and row["supported"] and not row["unguarded"]
+                        and not row["enabled"] and not row["ignored"])
         rows.append(row)
     return rows
 
 
-def add(name: str, url: str, run=subprocess.run, installed=is_installed) -> None:
+def add(name: str, url: str, run=subprocess.run, installed=is_installed, allow_unguarded: bool = False) -> None:
     support = SUPPORTED.get(name)
     if support is None:
         raise ValueError(f"{name} is not supported yet; supported: {', '.join(SUPPORTED)}")
     if not installed(name, catalog().get(name, FALLBACK.get(name, (name, name)))[1]):
         raise ValueError(f"{name} is not installed")
+    if support.unguarded and not allow_unguarded:
+        raise ValueError(f"{name} has no permission prompts, so dispatched tasks would run commands without asking. "
+                         f"To accept that: polypack-board agents add {name} --no-permission-prompts")
     path = config_path()
     config = _read(path, {"projects": {"default": {"cwd": "~/Work/board"}}, "track_exit": True})
     if not is_connected(name):

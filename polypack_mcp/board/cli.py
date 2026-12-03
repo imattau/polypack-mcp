@@ -54,6 +54,8 @@ def _parser() -> argparse.ArgumentParser:
     ag = sub.add_parser("agents", help="list, add, remove or ignore the agents Omarchy manages")
     ag.add_argument("action", nargs="?", choices=("list", "add", "remove", "ignore"), default="list")
     ag.add_argument("name", nargs="?")
+    ag.add_argument("--no-permission-prompts", action="store_true",
+                    help="with add: accept an agent that runs commands without asking")
     act = sub.add_parser("activity", help="latest output of a task's background agent"); act.add_argument("task_id")
     sub.add_parser("permission-hook", help="Claude Code hook: ask about a permission request on the desktop")
     sub.add_parser("usage", help="how each enabled agent is ranked right now")
@@ -105,7 +107,7 @@ def _agents(args: argparse.Namespace) -> int:
             if not args.name:
                 raise ValueError(f"usage: polypack-board agents {args.action} <name>")
             if args.action == "add":
-                agents.add(args.name, args.url)
+                agents.add(args.name, args.url, allow_unguarded=args.no_permission_prompts)
             else:
                 getattr(agents, args.action)(args.name)
         rows = agents.discover()
@@ -115,7 +117,8 @@ def _agents(args: argparse.Namespace) -> int:
     for r in rows:
         state = ("enabled" if r["enabled"] else "unsupported" if not r["supported"]
                  else "ignored" if r["ignored"] else "available")
-        lines.append(f"{r['name']:12} {state:12} {r['label']}")
+        note = "  (no permission prompts)" if r["unguarded"] else ""
+        lines.append(f"{r['name']:12} {state:12} {r['label']}{note}")
     _emit(args, rows, "\n".join(lines) or "(no agents installed)")
     return 0
 

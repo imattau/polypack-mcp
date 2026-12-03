@@ -94,8 +94,15 @@ launches agents for open, **human-approved** tasks while under the concurrency a
 
 `polypack-board agents` lists the coding agents Omarchy manages that are installed. `agents add <name>` connects one
 to the polypack server and adds it to the dispatcher config; `agents remove <name>` and `agents ignore <name>` undo or
-silence the offer. Claude Code, Codex, OpenCode and Antigravity are supported. None is launched with a flag that skips
-its permission checks. The dispatcher reloads its config on change and sends one desktop notification per newly
+silence the offer. Claude Code, Codex, OpenCode, Antigravity, Amp, Copilot CLI and Hermes are supported. None is launched with a flag
+that skips its permission checks; what each one allows without asking is its own default (Amp's, for example, allows
+MCP tools and many shell commands).
+
+Pi and OpenClaw have no permission prompts at all. The board never offers them; adding one takes
+`polypack-board agents add <name> --no-permission-prompts`, after which dispatched tasks run commands unasked.
+
+Not supported: Crush (no command to register a server, and its only way to take a prompt, `crush run`, never asks),
+and the other agents in Omarchy's list, whose command lines have not been verified. The dispatcher reloads its config on change and sends one desktop notification per newly
 installed agent.
 
 ## Background agents
