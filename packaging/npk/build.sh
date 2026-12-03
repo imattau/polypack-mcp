@@ -12,22 +12,24 @@ root="$work/root"
 
 # Self-contained: a relocatable CPython (via uv) with the server and its dependencies,
 # so the package does not depend on the host's Python version.
+# It lives under lib/, because share/polypack-mcp is the default memory store when
+# installed into ~/.local.
 UV_PYTHON_INSTALL_DIR="$work/python" uv python install 3.12
 src="$(find "$work/python" -mindepth 1 -maxdepth 1 -type d -name 'cpython-*' | head -1)"
 test -n "$src"
-mkdir -p "$root/bin" "$root/share/polypack-mcp"
-cp -a "$src" "$root/share/polypack-mcp/python"
-py="$root/share/polypack-mcp/python/bin/python3"
-uv pip install --python "$py" --target "$root/share/polypack-mcp/lib" "$repo[polypack]"
-find "$root/share/polypack-mcp" -name __pycache__ -type d -prune -exec rm -rf {} +
-rm -rf -- "$root/share/polypack-mcp/lib/bin"
+mkdir -p "$root/bin" "$root/lib/polypack-mcp"
+cp -a "$src" "$root/lib/polypack-mcp/python"
+py="$root/lib/polypack-mcp/python/bin/python3"
+uv pip install --python "$py" --target "$root/lib/polypack-mcp/lib" "$repo[polypack]"
+find "$root/lib/polypack-mcp" -name __pycache__ -type d -prune -exec rm -rf {} +
+rm -rf -- "$root/lib/polypack-mcp/lib/bin"
 
 for cmd in polypack-mcp:polypack_mcp.server polypack-board:polypack_mcp.board.cli \
   polypack-dispatch:polypack_mcp.board.dispatcher; do
   cat > "$root/bin/${cmd%%:*}" <<LAUNCHER
 #!/bin/sh
 set -e
-base="\$(dirname "\$(readlink -f "\$0")")/../share/polypack-mcp"
+base="\$(dirname "\$(readlink -f "\$0")")/../lib/polypack-mcp"
 export PYTHONPATH="\$base/lib\${PYTHONPATH:+:\$PYTHONPATH}"
 export PYTHONDONTWRITEBYTECODE=1
 exec "\$base/python/bin/python3" -m ${cmd#*:} "\$@"
