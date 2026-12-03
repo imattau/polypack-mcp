@@ -110,6 +110,15 @@ Codex also runs without a window (`codex exec`, workspace-write sandbox). It can
 dispatched run pre-approves only `memory_recall`, `memory_get`, `graph_query`, `memory_update` and
 `memory_store_with_link`; anything else needing approval fails. The other agents still open a window.
 
+## Choosing an agent
+
+With `"routing": "pace"` (the default) the dispatcher reads Omarchy's usage records. For each limit window, pace is the
+share unused minus the share of the window still to run; an agent is judged by its worst window, and the highest goes
+first. Any window at 90% or more rules an agent out. Agents without trustworthy limits (no record, stale, or no reset
+times) are used only when no measured agent is available, in turn. The agent that just failed a task goes last, and a
+pinned `--agent` is honoured unless it is full. The choice and reason are posted in the task thread; `polypack-board
+usage` shows the current ranking. This ranks agents, not the models inside them. `"routing": "rotate"` restores turns.
+
 ## Not done yet
 
 - Quota-aware routing from Omarchy's usage records (the record format is not documented in the manual).

@@ -20,7 +20,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Protocol
 
-from . import activity, agents, signing
+from . import activity, agents, routing, signing
 from .caller import DEFAULT_URL, BoardError, ConflictError, McpCaller, is_connection_failure, unwrap_error
 from .cli import KILL_FILE
 from .core import CANCELLED, CLAIMED, OPEN, PAUSED, Board, board_context
@@ -43,6 +43,7 @@ class Config:
     poll_seconds: int = 10
     steer_grace_seconds: int = 120
     allow_unapproved: bool = False
+    routing: str = "pace"  # or "rotate"
     track_exit: bool = False  # True only if the launch command stays alive while the agent works
 
     @classmethod
@@ -123,10 +124,13 @@ class Running:
 
 class Dispatcher:
     def __init__(self, config: Config, caller: Any, key: bytes | None, launcher: Launcher = subprocess_launcher,
-                 kill_file: Path = KILL_FILE, state_dir: Path = STATE_DIR) -> None:
+                 kill_file: Path = KILL_FILE, state_dir: Path = STATE_DIR,
+                 router: routing.Router | None = None) -> None:
         self.config, self.caller, self.key, self.launcher = config, caller, key, launcher
         self.kill_file, self.state_dir = kill_file, Path(state_dir)
         self.running: dict[str, Running] = {}
+        self.router = router
+        self.waiting_for_usage: set[str] = set()  # tasks already told that every agent is full
         self.rotation = 0
         self.delivered: set[str] = set()  # steers already put in a prompt; never restart twice for one
         self.log_path = self.state_dir / "dispatcher.log"
@@ -165,6 +169,33 @@ class Dispatcher:
         names = [n for n in self.config.agents if n != "default"] or ["default"]
         self.rotation += 1
         return names[(self.rotation - 1) % len(names)]
+
+    def choose(self, task: dict, now: float) -> tuple[str | None, str]:
+        """The agent for a task and why; None means wait."""
+        hint = task["metadata"].get("agent")
+        if self.router is None or self.config.routing != "pace":
+            return self.pick_agent(task), ""
+        names = [n for n in self.config.agents if n != "default"] or ["default"]
+        if hint in self.config.agents:
+            names = [hint]
+        busy: dict[str, int] = {}
+        for run in self.running.values():
+            name = run.owner.removeprefix("dispatch:")
+            busy[name] = busy.get(name, 0) + 1
+        last = str(task["metadata"].get("last_owner") or "").removeprefix("dispatch:")
+        ranked = self.router.rank(names, now, busy, avoid=last or None)
+        if not ranked:
+            full = [self.router.read(n, now) for n in names]
+            resets = [u.resets_at for u in full if u.resets_at]
+            when = f"; next reset {time.strftime('%a %H:%M', time.localtime(min(resets)))}" if resets else ""
+            return None, "waiting: " + "; ".join(f"{u.name} {u.detail}" for u in full) + when
+        best = ranked[0]
+        why = f"{best.name}: {'pinned, ' if hint == best.name else ''}{best.detail}"
+        others = [f"{u.name} {u.pace:+.2f}" if u.state == "ok" else f"{u.name} unmeasured" for u in ranked[1:]]
+        skipped = [f"{n} full" for n in names if n not in {u.name for u in ranked}]
+        if others or skipped:
+            why += f" (others: {', '.join(others + skipped)})"
+        return best.name, why
 
     async def cycle(self, now: float | None = None) -> dict[str, int]:
         now = time.time() if now is None else now
@@ -222,7 +253,14 @@ class Dispatcher:
                     return stats
                 if not (self.config.allow_unapproved or board.is_approved(task)):
                     continue
-                agent = self.pick_agent(task)
+                agent, why = self.choose(task, now)
+                if agent is None:
+                    if task["id"] not in self.waiting_for_usage:
+                        self.waiting_for_usage.add(task["id"])
+                        self.log("waiting_for_usage", task=task["id"], reason=why)
+                        await board.reply(task["id"], "dispatcher", f"[routing] {why}")
+                    continue
+                self.waiting_for_usage.discard(task["id"])
                 owner = f"dispatch:{agent}"
                 try:
                     task = await board.claim(task["id"], owner, self.config.lease_seconds, now)
@@ -247,7 +285,13 @@ class Dispatcher:
                 self.running[task["id"]] = Running(handle, project, task["id"], owner, now, not is_windowed(argv))
                 self._record_launch(now)
                 slots -= 1; budget -= 1; stats["launched"] += 1
-                self.log("launched", task=task["id"], agent=agent, project=project)
+                self.log("launched", task=task["id"], agent=agent, project=project, reason=why)
+                if why:
+                    self.router.launched()
+                    try:
+                        await board.reply(task["id"], "dispatcher", f"[routing] {why}")
+                    except (ConflictError, BoardError) as exc:
+                        self.log("routing_note_failed", task=task["id"], error=str(exc))
         return stats
 
 
@@ -278,12 +322,12 @@ async def serve(config: Config, once: bool = False, path: Path | None = None) ->
     if key is None and not config.allow_unapproved:
         raise SystemExit("no human signing key; run `polypack-board init-key` (or set allow_unapproved)")
     dispatcher: Dispatcher | None = None
-    seen, checked = 0.0, 0.0
+    seen, checked, refreshed = 0.0, 0.0, 0.0
     while True:
         try:
             async with McpCaller(config.url).open() as caller:
                 if dispatcher is None:
-                    dispatcher = Dispatcher(config, caller, key)
+                    dispatcher = Dispatcher(config, caller, key, router=routing.Router())
                 dispatcher.caller = caller
                 while True:
                     if path is not None:
@@ -292,6 +336,12 @@ async def serve(config: Config, once: bool = False, path: Path | None = None) ->
                     if not once and time.monotonic() - checked >= 60:
                         checked = time.monotonic()
                         await asyncio.to_thread(announce_agents)
+                    if config.routing == "pace" and time.monotonic() - refreshed >= 300:
+                        refreshed = time.monotonic()
+                        try:
+                            await asyncio.to_thread(dispatcher.router.refresh, list(config.agents), time.time())
+                        except (OSError, subprocess.TimeoutExpired) as exc:
+                            print(f"usage refresh failed: {exc}", file=sys.stderr, flush=True)
                     try:
                         stats = await dispatcher.cycle()
                         if any(stats.values()):

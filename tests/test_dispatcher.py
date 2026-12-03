@@ -142,3 +142,26 @@ def test_config_requires_an_allow_list(tmp_path):
     path.write_text("{}")
     with pytest.raises(SystemExit):
         Config.load(path)
+
+
+def test_full_agents_make_a_task_wait_and_say_why_once(tmp_path):
+    from polypack_mcp.board.routing import Router, Usage
+
+    class Full(Router):
+        def read(self, name, now):
+            return Usage(name, "full", detail="Weekly 99% used")
+
+    async def go():
+        async with create_connected_server_and_client_session(create_server()._mcp_server) as session:
+            board = Board(SessionCaller(session), CTX, KEY)
+            task = await board.create_task("x")
+            await board.approve(task["id"])
+            launcher = FakeLauncher()
+            dispatcher = Dispatcher(Config(projects={"demo": {}}), board.caller, KEY, launcher,
+                                    tmp_path / "kill", tmp_path / "state", router=Full(tmp_path))
+            await dispatcher.cycle()
+            await dispatcher.cycle()
+            notes = [i["content"] for i in await board.thread(task["id"]) if i["content"].startswith("[routing]")]
+            assert not launcher.handles and len(notes) == 1 and "99%" in notes[0]
+
+    asyncio.run(go())

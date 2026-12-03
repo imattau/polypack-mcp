@@ -8,10 +8,12 @@ import json
 import os
 import subprocess
 import sys
+import time
+from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
-from . import activity, agents, permission, signing
+from . import activity, agents, permission, routing, signing
 from .caller import DEFAULT_URL, BoardError, McpCaller, is_connection_failure, unwrap_error
 from .core import Board, board_context
 from .protocol import PROTOCOL
@@ -54,6 +56,7 @@ def _parser() -> argparse.ArgumentParser:
     ag.add_argument("name", nargs="?")
     act = sub.add_parser("activity", help="latest output of a task's background agent"); act.add_argument("task_id")
     sub.add_parser("permission-hook", help="Claude Code hook: ask about a permission request on the desktop")
+    sub.add_parser("usage", help="how each enabled agent is ranked right now")
     sub.add_parser("kill", help="stop the dispatcher launching or running agents")
     sub.add_parser("unkill", help="clear the kill switch")
     return p
@@ -125,6 +128,14 @@ async def _run(args: argparse.Namespace) -> int:
     if cmd == "init-key":
         existed = signing.DEFAULT_KEY_PATH.exists(); signing.load_key(create=True)
         print(f"{'Key already exists' if existed else 'Created'}: {signing.DEFAULT_KEY_PATH}"); return 0
+    if cmd == "usage":
+        names = [r["name"] for r in agents.discover() if r["enabled"]]
+        router, now = routing.Router(), time.time()
+        ranked = router.rank(names, now)
+        rows = ranked + [router.read(n, now) for n in names if n not in {u.name for u in ranked}]
+        _emit(args, [asdict(u) for u in rows],
+              "\n".join(f"{u.name:10} {u.state:8} {u.detail}" for u in rows) or "(no agents enabled)")
+        return 0
     if cmd == "agents":
         return _agents(args)
     if cmd == "permission-hook":
