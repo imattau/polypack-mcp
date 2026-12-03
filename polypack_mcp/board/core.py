@@ -213,7 +213,31 @@ class Board:
             await self._cas(task_id, lambda m: {**{k: v for k, v in m.items() if k != "draft"}, "title": title},
                             retries=5)
             await self.approve(task_id)
+        elif author == "human" and self.key:
+            await self._reopen(task_id)
         return note
+
+    async def _reopen(self, task_id: str) -> None:
+        """A message to a task nobody will run again sends it back, preferably to the agent that had it."""
+        def stopped(meta: dict) -> bool:
+            status = meta.get("status")
+            return status in FINISHED or (status == BLOCKED and not meta.get("children"))
+
+        task = await self.get_task(task_id)
+        if task["context"].endswith("/archive") or not stopped(task["metadata"]) or not self.is_approved(task):
+            return
+
+        def mutate(meta: dict) -> dict | None:
+            if not stopped(meta):
+                return None
+            had = str(meta.pop("owner", None) or meta.get("last_owner") or "")
+            meta.pop("lease_until", None)
+            meta.update(status=OPEN, attempts=0)
+            if had.startswith("dispatch:"):
+                meta["return_to"] = had.removeprefix("dispatch:")
+            return meta
+
+        await self._cas(task_id, mutate, retries=5)
 
     async def control(self, task_id: str, action: str) -> dict:
         """pause / cancel / resume; applies immediately and leaves a signed audit note."""

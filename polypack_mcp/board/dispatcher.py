@@ -39,7 +39,9 @@ class Config:
     agents: dict[str, list[str]] = field(default_factory=lambda: {"default": DEFAULT_COMMAND})
     max_concurrent: int = 2
     max_launches_per_hour: int = 6
+    launch_limit: bool = True  # False lifts the hourly cap; max_concurrent still applies
     lease_seconds: int = 900
+    max_run_seconds: int = 3600  # a launched agent is stopped after this long
     max_attempts: int = 3
     poll_seconds: int = 10
     steer_grace_seconds: int = 120
@@ -175,6 +177,10 @@ class Dispatcher:
         ctx = self.config.projects[project].get("context") or board_context(project)
         return Board(self.caller, ctx, self.key)
 
+    def _alive(self, run: "Running") -> bool:
+        """Known to be running: only when the launch command stays alive as long as the agent."""
+        return (self.config.track_exit or run.background) and run.handle.poll() is None
+
     def stop_all(self, reason: str) -> None:
         for r in self.running.values():
             r.handle.terminate()
@@ -200,8 +206,11 @@ class Dispatcher:
     def choose(self, task: dict, now: float) -> tuple[str | None, str]:
         """The agent for a task and why; None means wait."""
         hint = task["metadata"].get("agent")
+        back = task["metadata"].get("return_to") if hint not in self.config.agents else None
         if self.router is None or self.config.routing != "pace":
             names = self.eligible(task)
+            if back in names:
+                return back, ""
             if task["metadata"].get("parent") and hint not in self.config.agents and names:
                 return plans.turn_order(task, names)[0], ""
             agent = self.pick_agent(task)
@@ -224,6 +233,10 @@ class Dispatcher:
             when = f"; next reset {time.strftime('%a %H:%M', time.localtime(min(resets)))}" if resets else ""
             return None, "waiting: " + "; ".join(f"{u.name} {u.detail}" for u in full) + when
         best = ranked[0]
+        if back in {u.name for u in ranked}:  # the human wrote to a stopped task: the agent that had it, if usable
+            best = next(u for u in ranked if u.name == back)
+            ranked = [best] + [u for u in ranked if u.name != back]
+            turns = False
         if turns:  # a step of a split task: take turns, passing over agents that are out of usage
             usable = {u.name: u for u in ranked}
             best = next(usable[n] for n in plans.turn_order(task, names) if n in usable)
@@ -234,6 +247,13 @@ class Dispatcher:
         if others or skipped:
             why += f" (others: {', '.join(others + skipped)})"
         return best.name, why
+
+    async def _note(self, board: Board, task_id: str, text: str) -> None:
+        """Say on the task's thread what the dispatcher did to it."""
+        try:
+            await board.reply(task_id, "dispatcher", text)
+        except (ConflictError, BoardError) as exc:
+            self.log("note_failed", task=task_id, error=str(exc))
 
     async def cycle(self, now: float | None = None) -> dict[str, int]:
         now = time.time() if now is None else now
@@ -268,6 +288,13 @@ class Dispatcher:
             elif exited:
                 await board.expire_leases(now, self.config.max_attempts, force=frozenset({task_id}))
                 self.log("agent_exited_early", task=task_id); del self.running[task_id]
+                await self._note(board, task_id, f"{run.owner} exited without finishing the task.")
+            elif self._alive(run) and now - run.started > self.config.max_run_seconds:
+                run.handle.terminate(); stats["terminated"] += 1
+                await board.expire_leases(now, self.config.max_attempts, force=frozenset({task_id}))
+                self.log("ran_too_long", task=task_id); del self.running[task_id]
+                await self._note(board, task_id,
+                                 f"Stopped {run.owner}: it ran longer than {self.config.max_run_seconds // 60} minutes.")
             else:
                 late = [s for s in await board.pending_steers(task_id)
                         if s["verified"] and s["id"] not in self.delivered
@@ -276,10 +303,21 @@ class Dispatcher:
                     run.handle.terminate(); stats["terminated"] += 1
                     await board.release_for_steer(task_id)
                     self.log("restarted_for_steer", task=task_id, steers=[s["id"] for s in late]); del self.running[task_id]
+                    await self._note(board, task_id, f"Restarting: {run.owner} had not acknowledged your message after "
+                                                     f"{self.config.steer_grace_seconds} seconds.")
+                elif self._alive(run) and task["metadata"].get("lease_until", now) - now < self.config.lease_seconds / 2:
+                    try:  # the process is running: its claim must not lapse just because it forgot to renew it
+                        await board.heartbeat(task_id, run.owner, self.config.lease_seconds, now)
+                    except (ConflictError, BoardError):
+                        pass
 
         # 2. housekeeping
         for project, board in boards.items():
-            stats["expired"] += len(await board.expire_leases(now, self.config.max_attempts))
+            for task in await board.expire_leases(now, self.config.max_attempts):
+                stats["expired"] += 1
+                had = task["metadata"].get("last_owner")
+                then = "blocked after too many attempts" if task["metadata"]["status"] == BLOCKED else "open again"
+                await self._note(board, task["id"], f"The claim by {had} lapsed; the task is {then}.")
             for task_id in await plans.close_finished(board):
                 self.log("split_task_finished", task=task_id)
         if self.config.librarian_hours > 0 and self.key and boards:
@@ -296,7 +334,8 @@ class Dispatcher:
         for b in boards.values():
             claimed += len(await b.list_tasks(CLAIMED))
         slots = self.config.max_concurrent - claimed
-        budget = self.config.max_launches_per_hour - len(self._launches(now))
+        budget = (self.config.max_launches_per_hour - len(self._launches(now))
+                  if self.config.launch_limit else float("inf"))
         for project, board in boards.items():
             everything = {t["id"]: t for t in await board.list_tasks()}
             # Steps in order, whatever order they were listed in.

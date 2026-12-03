@@ -32,6 +32,15 @@ def test_dispatcher_settings_are_validated(config):
             settings.change(key, value)
 
 
+def test_the_hourly_launch_limit_can_be_turned_off(config):
+    settings.change("launch_limit", "off")
+    assert config()["launch_limit"] is False
+    settings.change("launch_limit", "on")
+    assert config()["launch_limit"] is True
+    with pytest.raises(ValueError):
+        settings.change("launch_limit", "0")
+
+
 def test_librarian_on_refreshes_codex_and_needs_a_key(config):
     with pytest.raises(ValueError, match="signing key"):
         settings.change("librarian", "on", has_key=False)

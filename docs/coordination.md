@@ -107,6 +107,20 @@ Not supported: Crush (no command to register a server, and its only way to take 
 and the other agents in Omarchy's list, whose command lines have not been verified. The dispatcher reloads its config on change and sends one desktop notification per newly
 installed agent.
 
+## Asking every agent
+
+`polypack-board new --all "<question>"` (`/all` in the board) makes a parent task that is never launched, one child
+pinned to each enabled agent, and a summary child that waits until each answer is done, cancelled or blocked. When
+all of them have finished, the parent finishes with the summary on its thread. Each child counts against the launch
+limits, so five agents and the summary use six launches.
+
+## Delivery, claims and restarts
+
+A signed human steer on a done, cancelled or blocked task (not a split one waiting on its steps, and not an archived
+one) reopens it, preferably for the agent that had it. While a launched process is running, the dispatcher renews its
+claim, for at most `max_run_seconds` (default 3600). Restarts, early exits, lapsed claims and the time limit are
+noted on the task's thread.
+
 ## Blank tasks
 
 `polypack-board new` with no text (`/new` in the board) makes a blank task that is neither approved nor launched.
@@ -174,7 +188,7 @@ as it is for the other agents. At most 100 memories per context are checked, and
 ## Settings
 
 `polypack-board settings` shows the dispatcher limits, routing, librarian, semantic search and kill switch;
-`polypack-board settings <key> <value>` changes `routing`, `max_concurrent`, `max_launches_per_hour`, `librarian` or
+`polypack-board settings <key> <value>` changes `routing`, `max_concurrent`, `max_launches_per_hour`, `launch_limit` (`off` lifts the hourly cap), `librarian` or
 `semantic`. Turning semantic search on runs the model setup in the background (`systemd-run`). The board's settings
 screen uses these.
 

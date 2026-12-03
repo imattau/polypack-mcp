@@ -33,6 +33,7 @@ def _parser() -> argparse.ArgumentParser:
     n = sub.add_parser("new", help="create a task; without text, a blank one that the first steer starts")
     n.add_argument("text", nargs="?", default="")
     n.add_argument("--priority", type=int, default=0); n.add_argument("--agent")
+    n.add_argument("--all", action="store_true", help="ask every enabled agent, then have one summarise the answers")
     ls = sub.add_parser("list", help="list tasks"); ls.add_argument("--status")
     ls.add_argument("--archived", action="store_true", help="list the project's archive instead")
     ls.add_argument("--activity", action="store_true", help="include when each task was last active (activeAt)")
@@ -183,7 +184,13 @@ async def _run(args: argparse.Namespace) -> int:
     key = signing.load_key(create=cmd in ("new", "approve", "steer", "pause", "cancel", "resume")) if human else None
     async with McpCaller(args.url).open() as caller:
         board = Board(caller, context, key)
-        if cmd == "new":
+        if cmd == "new" and args.all:
+            if not args.text.strip() or args.agent:
+                raise BoardError("usage: polypack-board new --all <question>")
+            names = [n for n in agents._read(agents.config_path(), {}).get("agents", {}) if n != "default"]
+            t = await plans.ask_all(board, args.text, names, args.priority)
+            _emit(args, t, t["id"])
+        elif cmd == "new":
             if args.text.strip():
                 t = await board.create_task(args.text, priority=args.priority, agent=args.agent)
             else:

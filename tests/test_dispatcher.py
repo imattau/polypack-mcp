@@ -116,7 +116,18 @@ def test_unacknowledged_steer_restarts_agent_with_steer_in_prompt(tmp_path):
         assert len(launcher.handles) == 2 and "use backoff" in launcher.handles[1].argv[1]
         await d.cycle(now=steer["createdAt"] + 5000)  # still unacknowledged: no restart loop
         assert len(launcher.handles) == 2 and launcher.handles[1].alive
-    scenario(fn, tmp_path, steer_grace_seconds=120, lease_seconds=100000)
+    scenario(fn, tmp_path, steer_grace_seconds=120, lease_seconds=100000, max_run_seconds=100000)
+
+
+def test_without_the_launch_limit_only_concurrency_holds_tasks_back(tmp_path):
+    async def fn(board, d, launcher):
+        for i in range(4):
+            await new_task(board, f"job {i}")
+        for now in (1000, 1010):
+            assert (await d.cycle(now=now))["launched"] == 2
+            for t in await board.list_tasks("claimed"):
+                await board.complete(t["id"], "dispatch:default", "ok")
+    scenario(fn, tmp_path, max_launches_per_hour=1, launch_limit=False)
 
 
 def test_unverified_steers_are_never_put_in_prompts():
@@ -129,6 +140,7 @@ def test_expired_lease_is_reopened_and_relaunched(tmp_path):
     async def fn(board, d, launcher):
         task = await new_task(board, "crashy")
         await d.cycle(now=1000)
+        d.running.clear()  # as after a dispatcher restart: nothing says the agent is still running
         stats = await d.cycle(now=1000 + 500)  # lease (60s) long gone, agent never heartbeated
         assert stats["expired"] == 1
         await d.cycle(now=1000 + 501)
