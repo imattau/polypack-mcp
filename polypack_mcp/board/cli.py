@@ -43,6 +43,7 @@ def _parser() -> argparse.ArgumentParser:
         c = sub.add_parser(name); c.add_argument("task_id")
     ap = sub.add_parser("approve", help="sign off an agent-created task so it may be dispatched"); ap.add_argument("task_id")
     pend = sub.add_parser("pending", help="unacknowledged steers for a task"); pend.add_argument("task_id")
+    sub.add_parser("projects", help="projects that have a board, plus the kill-switch state")
     sub.add_parser("archive", help="move finished tasks to <context>/archive")
     sub.add_parser("protocol", help="print the agent protocol block for ~/.agents/AGENTS.md")
     sub.add_parser("init-key", help="create the human signing key")
@@ -110,6 +111,9 @@ async def _run(args: argparse.Namespace) -> int:
         elif cmd == "pending":
             p = await board.pending_steers(args.task_id)
             _emit(args, p, "\n".join(f"{s['id']}  {'verified' if s['verified'] else 'UNVERIFIED'}  {s['content']}" for s in p) or "(none)")
+        elif cmd == "projects":
+            data = {"projects": await board.projects(), "kill": KILL_FILE.exists()}
+            _emit(args, data, "\n".join(data["projects"]) + ("\n(kill switch ON)" if data["kill"] else ""))
         elif cmd == "archive":
             n = await board.archive_finished(); _emit(args, {"archived": n}, f"archived {n} task(s)")
     return 0

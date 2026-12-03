@@ -27,6 +27,12 @@ def board_context(project: str) -> str:
     return f"omarchy/{project}/board"
 
 
+def project_from_context(context: str) -> str | None:
+    """Inverse of board_context; None for contexts that are not a board (including archives)."""
+    parts = context.split("/")
+    return parts[1] if len(parts) == 3 and parts[0] == "omarchy" and parts[2] == "board" and parts[1] else None
+
+
 class Board:
     def __init__(self, caller: Caller, context: str, key: bytes | None = None) -> None:
         self.caller = caller
@@ -34,6 +40,11 @@ class Board:
         self.key = key
 
     # -- reading ---------------------------------------------------------
+    async def projects(self) -> list[str]:
+        """Projects that have a board, discovered from the store's contexts."""
+        contexts = (await self.caller.call("memory_list_contexts"))["contexts"]
+        return sorted({p for c in contexts if (p := project_from_context(c))})
+
     async def get(self, memory_id: str) -> dict:
         return await self.caller.call("memory_get", memory_id=memory_id)
 

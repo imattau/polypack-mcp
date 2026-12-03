@@ -142,3 +142,17 @@ def test_durable_backend_matches_in_memory(tmp_path):
         assert len(await board.pending_steers(task["id"])) == 1
         assert [t["id"] for t in await board.list_tasks("claimed")] == [task["id"]]
     run_board(scenario, backend=PolypackBackend(polypack.PolyGraph.open(str(tmp_path))))
+
+
+def test_projects_are_discovered_from_contexts_and_archives_are_ignored():
+    from polypack_mcp.board.core import project_from_context
+    assert project_from_context("omarchy/demo/board") == "demo"
+    assert project_from_context("omarchy/demo/board/archive") is None
+    assert project_from_context("omarchy/demo/decisions") is None
+
+    async def scenario(board):
+        await board.create_task("one")
+        await Board(board.caller, board_context("other")).create_task("two")
+        await board.caller.call("memory_store", content="note", context="unrelated")
+        assert await board.projects() == ["demo", "other"]
+    run_board(scenario)
