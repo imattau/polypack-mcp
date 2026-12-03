@@ -22,15 +22,18 @@ uv pip install --python "$py" --target "$root/share/polypack-mcp/lib" "$repo[pol
 find "$root/share/polypack-mcp" -name __pycache__ -type d -prune -exec rm -rf {} +
 rm -rf -- "$root/share/polypack-mcp/lib/bin"
 
-cat > "$root/bin/polypack-mcp" <<'LAUNCHER'
+for cmd in polypack-mcp:polypack_mcp.server polypack-board:polypack_mcp.board.cli \
+  polypack-dispatch:polypack_mcp.board.dispatcher; do
+  cat > "$root/bin/${cmd%%:*}" <<LAUNCHER
 #!/bin/sh
 set -e
-base="$(dirname "$(readlink -f "$0")")/../share/polypack-mcp"
-export PYTHONPATH="$base/lib${PYTHONPATH:+:$PYTHONPATH}"
+base="\$(dirname "\$(readlink -f "\$0")")/../share/polypack-mcp"
+export PYTHONPATH="\$base/lib\${PYTHONPATH:+:\$PYTHONPATH}"
 export PYTHONDONTWRITEBYTECODE=1
-exec "$base/python/bin/python3" -m polypack_mcp.server "$@"
+exec "\$base/python/bin/python3" -m ${cmd#*:} "\$@"
 LAUNCHER
-chmod 0755 "$root/bin/polypack-mcp"
+  chmod 0755 "$root/bin/${cmd%%:*}"
+done
 mkdir -p "$root/share/icons/hicolor/scalable/apps"
 cp "$repo/docs/assets/logo-mark.svg" "$root/share/icons/hicolor/scalable/apps/polypack-mcp.svg"
 
