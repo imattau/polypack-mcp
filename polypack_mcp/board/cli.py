@@ -34,6 +34,7 @@ def _parser() -> argparse.ArgumentParser:
     n.add_argument("text", nargs="?", default="")
     n.add_argument("--priority", type=int, default=0); n.add_argument("--agent")
     ls = sub.add_parser("list", help="list tasks"); ls.add_argument("--status")
+    ls.add_argument("--archived", action="store_true", help="list the project's archive instead")
     ls.add_argument("--activity", action="store_true", help="include when each task was last active (activeAt)")
     for name in ("show",):
         s = sub.add_parser(name, help="task with its full thread"); s.add_argument("task_id")
@@ -51,6 +52,8 @@ def _parser() -> argparse.ArgumentParser:
     ap.add_argument("--plan", help="id:revision of the plan you read")
     pend = sub.add_parser("pending", help="unacknowledged steers for a task"); pend.add_argument("task_id")
     sub.add_parser("projects", help="projects that have a board, plus the kill-switch state")
+    rs = sub.add_parser("restore", help="bring an archived task back; one waiting to run returns paused")
+    rs.add_argument("task_id")
     ar = sub.add_parser("archive", help="move a task, or all old finished tasks, to <context>/archive; deletes nothing")
     ar.add_argument("task_id", nargs="?")
     ar.add_argument("--older-than", type=int, default=86400, help="without a task: age in seconds (default a day)")
@@ -189,7 +192,7 @@ async def _run(args: argparse.Namespace) -> int:
                 t = await board.approve(t["id"])
             _emit(args, t, t["id"])
         elif cmd == "list":
-            tasks = await board.list_tasks(args.status)
+            tasks = await board.list_tasks(args.status, context=context + "/archive" if args.archived else None)
             if args.activity:
                 await board.activity_times(tasks)
             _emit(args, tasks, "\n".join(_task_line(t) for t in tasks) or "(no tasks)")
@@ -228,6 +231,8 @@ async def _run(args: argparse.Namespace) -> int:
         elif cmd == "projects":
             data = {"projects": await board.projects(), "kill": KILL_FILE.exists()}
             _emit(args, data, "\n".join(data["projects"]) + ("\n(kill switch ON)" if data["kill"] else ""))
+        elif cmd == "restore":
+            n = await board.restore_task(args.task_id); _emit(args, {"restored": n}, f"restored {n} task(s)")
         elif cmd == "archive":
             n = await (board.archive_task(args.task_id) if args.task_id else board.archive_finished(args.older_than))
             _emit(args, {"archived": n}, f"archived {n} task(s)")

@@ -311,6 +311,30 @@ class Board:
                     times.append((await self.get(edge["source"]))["createdAt"])
             task["activeAt"] = max(times)
 
+    async def restore_task(self, task_id: str) -> int:
+        """Bring an archived task, its thread and any steps back. One that was waiting to run comes back
+        paused, so that nothing starts until the human resumes it."""
+        family = [await self.get_task(task_id)]
+        for child in family[0]["metadata"].get("children") or []:
+            family.append(await self.get_task(child))
+        moved = 0
+        for task in family:
+            if not task["context"].endswith("/archive"):
+                continue
+            target = task["context"].removesuffix("/archive")
+            # The thread first: the task reappears only once everything about it is back.
+            for item in await self.thread(task["id"], max_depth=20):
+                if item["id"] != task["id"]:
+                    await self.caller.call("memory_update", memory_id=item["id"], patch={"context": target})
+            patch: dict[str, Any] = {"context": target}
+            meta = task["metadata"]
+            if meta.get("status") == OPEN and not meta.get("draft"):
+                patch["metadata"] = {**meta, "status": PAUSED}
+            await self.caller.call("memory_update", memory_id=task["id"], patch=patch,
+                                   expected_revision=task["revision"])
+            moved += 1
+        return moved
+
     async def archive_task(self, task_id: str) -> int:
         """Move a task, its thread and any steps to <context>/archive. Nothing is deleted."""
         family = [await self.get_task(task_id)]

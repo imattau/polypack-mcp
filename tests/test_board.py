@@ -147,6 +147,21 @@ def test_one_task_can_be_archived_with_its_thread():
     run_board(scenario)
 
 
+def test_restore_brings_the_thread_back_without_starting_anything():
+    async def scenario(board):
+        done, waiting = await board.create_task("done"), await board.create_task("waiting")
+        await board.claim(done["id"], "claude")
+        reply = (await board.complete(done["id"], "claude", "ok"))["reply"]
+        for task in (done, waiting):
+            await board.archive_task(task["id"])
+            assert await board.restore_task(task["id"]) == 1
+        assert (await board.get(reply["id"]))["context"] == CTX
+        states = {t["id"]: t["metadata"]["status"] for t in await board.list_tasks()}
+        assert states == {done["id"]: "done", waiting["id"]: "paused"}
+        assert await board.restore_task(done["id"]) == 0
+    run_board(scenario)
+
+
 def test_durable_backend_matches_in_memory(tmp_path):
     polypack = pytest.importorskip("polypack")
     from polypack_mcp.backend import PolypackBackend
