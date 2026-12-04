@@ -18,7 +18,8 @@ description: Work with the Polypack coordination board. Use when a task id or th
 # Polypack Board
 
 Tasks are memories in the `polypack` MCP server. `polypack-board` does the revision-checked updates for you.
-If your sandbox cannot run it, use the MCP tools instead; `polypack-board protocol` describes that way.
+If your shell is sandboxed it cannot reach the server: do not try, use the MCP tools instead, as
+`polypack-board protocol` describes.
 
 Your agent name is the owner shown on your task, for example `dispatch:claude`.
 

@@ -47,8 +47,9 @@ bullets, no long paragraphs. Keep your working notes ("looking at...", acknowled
 Finish with exactly one of (each stores a reply linked RESPONDS_TO the task and
 updates metadata.status): done (`result`), blocked (say what you need), or
 handoff (status `open`, owner removed, note what is done and what remains).
-If `polypack-board` is on your PATH you can run
-`polypack-board complete|block|handoff|heartbeat <task-id> --agent <you> ...` instead.
+Do this with the MCP tools. `polypack-board complete|block|handoff|heartbeat <task-id> --agent <you> ...` is a
+shortcut only where your shell can reach the server: a sandboxed shell cannot, and trying may interrupt the
+human with an approval request.
 
 Never delete board memories. Never store secrets on the board.
 """

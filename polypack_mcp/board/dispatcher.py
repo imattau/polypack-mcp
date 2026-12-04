@@ -117,6 +117,9 @@ def build_prompt(context: str, task: dict, owner: str, steers: list[dict], brief
              f"Task id: {task['id']}", f"Task: {task['content']}",
              "The briefing below has this task's recent thread; fetch more only if you need it." if brief else
              "Read the task thread first (graph_query neighbors, then memory_get each linked memory) for prior handoffs."]
+    # Each shell command that needs approval interrupts the human; the board and memory need none.
+    lines.append("Use the polypack MCP tools for the board and memory, not shell commands, and your file tools to "
+                 "read and write files. Keep any shell command short and simple.")
     meta = task["metadata"]
     if meta.get("parent") and meta.get("after_all"):
         lines.append(f"This summarises the answers to task {meta['parent']}. Read the answer tasks listed below.")
