@@ -13,7 +13,7 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
-from . import activity, agents, confine, dedup, permission, plans, routing, settings, signing, skill, skillbook, tokens, tuning
+from . import activity, agents, confine, dedup, permission, plans, projects, routing, settings, signing, skill, skillbook, tokens, tuning
 from .caller import DEFAULT_URL, BoardError, McpCaller, is_connection_failure, unwrap_error
 from .core import Board, board_context
 from .protocol import PROTOCOL
@@ -65,7 +65,11 @@ def _parser() -> argparse.ArgumentParser:
     ap = sub.add_parser("approve", help="sign off an agent-created task, or the plan of a split task"); ap.add_argument("task_id")
     ap.add_argument("--plan", help="id:revision of the plan you read")
     pend = sub.add_parser("pending", help="unacknowledged steers for a task"); pend.add_argument("task_id")
-    sub.add_parser("projects", help="projects that have a board, plus the kill-switch state")
+    pj = sub.add_parser("projects", help="projects and the kill-switch state; browse folders, add or remove a project")
+    pj.add_argument("action", nargs="?", choices=("list", "folders", "add", "remove"), default="list")
+    pj.add_argument("target", nargs="?", help="a folder (folders, add) or a project name (remove)")
+    pj.add_argument("--name", default="", help="add: project name (default: from the folder)")
+    pj.add_argument("--copy", action="store_true", help="add: work on a clone in ~/Work/projects, not the folder")
     rs = sub.add_parser("restore", help="bring an archived task back; one waiting to run returns paused")
     rs.add_argument("task_id")
     ar = sub.add_parser("archive", help="move a task, or all old finished tasks, to <context>/archive; deletes nothing")
@@ -287,6 +291,22 @@ async def _run(args: argparse.Namespace) -> int:
         found = tuning.models(args.name)
         _emit(args, found, "\n".join(found) or f"({args.name} lists no models; type a name)")
         return 0
+    if cmd == "projects" and args.action != "list":
+        if args.action == "folders":
+            found = projects.folders(args.target or "")
+            _emit(args, found, "\n".join(f["path"] for f in found["folders"]))
+            return 0
+        if os.environ.get("POLYPACK_BOARD_TASK"):
+            raise BoardError(f"projects {args.action} is for the human; a dispatched run cannot change where agents work")
+        if not args.target:
+            raise BoardError(f"usage: polypack-board projects {args.action} <{'folder' if args.action == 'add' else 'name'}>")
+        if args.action == "add":
+            made = projects.add(args.target, args.name, args.copy)
+            _emit(args, made, f"added {made['name']} in {made['cwd']}" + (f"\n{made['note']}" if made["note"] else ""))
+        else:
+            gone = projects.remove(args.target)
+            _emit(args, gone, f"removed {gone['name']}; {gone['cwd']} and its board are kept")
+        return 0
     if cmd == "usage":
         names = [r["name"] for r in agents.discover() if r["enabled"]]
         router, now = routing.Router(), time.time()
@@ -411,7 +431,9 @@ async def _run(args: argparse.Namespace) -> int:
             p = await board.pending_steers(args.task_id)
             _emit(args, p, "\n".join(f"{s['id']}  {'verified' if s['verified'] else 'UNVERIFIED'}  {s['content']}" for s in p) or "(none)")
         elif cmd == "projects":
-            data = {"projects": await board.projects(), "kill": KILL_FILE.exists()}
+            served = projects.configured()
+            data = {"projects": sorted({*await board.projects(), *served}), "kill": KILL_FILE.exists(),
+                    "folders": served}
             _emit(args, data, "\n".join(data["projects"]) + ("\n(kill switch ON)" if data["kill"] else ""))
         elif cmd == "restore":
             n = await board.restore_task(args.task_id); _emit(args, {"restored": n}, f"restored {n} task(s)")

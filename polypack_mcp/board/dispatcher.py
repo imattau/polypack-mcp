@@ -396,10 +396,15 @@ class Dispatcher:
                   if self.config.launch_limit else float("inf"))
         for project, board in boards.items():
             everything = {t["id"]: t for t in await board.list_tasks()}
+            own = self.config.projects[project].get("max_concurrent")  # a limit within the overall one
+            free = float("inf") if own is None else own - sum(
+                t["metadata"].get("status") == CLAIMED for t in everything.values())
             # Steps in order, whatever order they were listed in.
             for task in [t for t in everything.values() if t["metadata"].get("status") == OPEN]:
                 if slots <= 0 or budget <= 0:
                     return stats
+                if free <= 0:
+                    break
                 if not (self.config.allow_unapproved or board.is_approved(task)):
                     continue
                 if task["metadata"].get("draft") or plans.waiting(task, everything):
@@ -452,7 +457,7 @@ class Dispatcher:
                 if log is not None:
                     self.measuring[task["id"]] = (handle, log, {"ts": now, "task": task["id"], "agent": agent,
                                                                 "briefing": len(brief)})
-                slots -= 1; budget -= 1; stats["launched"] += 1
+                slots -= 1; free -= 1; budget -= 1; stats["launched"] += 1
                 self.log("launched", task=task["id"], agent=agent, project=project, reason=why)
                 if why:
                     self.router.launched()

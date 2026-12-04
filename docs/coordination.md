@@ -276,6 +276,22 @@ model (`provider/model#variant`). The choice is added to the launch command as e
 settings files are not changed. A model name the agent does not know makes the run fail, and a command you edited
 to choose a model or effort itself keeps its own.
 
+## Projects
+
+A project is a name and the folder its agents work in. Add one on the board's **+ Project** screen, or with:
+
+```
+polypack-board projects folders ~/workspace          # browse
+polypack-board projects add ~/workspace/app --copy   # work on a clone in ~/Work/projects/app
+polypack-board projects add ~/notes --name notes     # work in the folder itself
+polypack-board projects remove app                   # the folder and the board are kept
+```
+
+Home, anything above it, hidden folders and folders overlapping another project's are refused. A new project gets
+`"max_concurrent": 1`, a limit within the overall one, so two agents do not write over each other. A copy holds only
+committed work, and its `origin` is your repository: fetch the agents' work from the copy (`git fetch
+~/Work/projects/app <branch>`). Dispatched runs cannot add or remove projects. Hermes is not confined to the folder.
+
 ## Splitting tasks
 
 With `"planning": true` (settings: "Split new tasks"), a task you create for no particular agent is first looked at by
