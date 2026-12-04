@@ -172,7 +172,7 @@ usage` shows the current ranking. This ranks agents, not the models inside them.
 
 Set `"librarian_hours": 24` in the dispatcher config to have the store checked once a day (off by default). The check
 uses no model: it looks across contexts (not archives) for memories not seen before, board replies linked to nothing,
-finished tasks with no reply and identical memories. If there is something new, one librarian task is created and
+finished tasks with no reply and identical memories. First it merges word-for-word copies (see below). If there is something new, one librarian task is created and
 signed with your key, so it runs **without waiting for approval**. Pace routing picks the agent; agents with no
 permission prompts are never chosen.
 
@@ -181,7 +181,20 @@ memories that are close in meaning, including across contexts, for the agent to 
 contradictory or outdated. Without it only identical text is detected, and the task says so.
 
 The librarian is told to add only links and summaries and to report anything else to you. Claude Code runs without
-the delete, unlink, suppress, supersede and consolidate tools. Codex can use only its pre-approved tools, which include
+the delete, unlink, suppress, supersede and consolidate tools.
+
+### Duplicates
+
+- **Word-for-word copies** (same context, class and text) are merged by the dispatcher itself, without approval:
+  the oldest stays, takes over the others' links, and the others are deleted.
+- **Reworded duplicates** are only proposed. The librarian writes the combined text as a proposal; the board's
+  settings screen, or `polypack-board merges`, shows it above the texts it would replace. `merges approve <id:revision>`
+  writes it as one new memory, moves the links and deletes the old ones; `merges dismiss <id:revision>` drops it.
+- Tasks, replies, steers and other thread records, archived contexts and memories with no context are never merged.
+- Everything deleted is first saved with its links to `~/.local/state/polypack-board/merged/` (readable only by
+  you). Nothing restores from there automatically. The change history on disk may also still hold deleted text.
+
+Codex can use only its pre-approved tools, which include
 `memory_link` and `memory_update` (needed to claim and finish tasks), so for Codex "never rewrite" is an instruction,
 as it is for the other agents. At most 100 memories per context are checked, and memories with no context are not.
 

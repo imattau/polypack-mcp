@@ -13,7 +13,7 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
-from . import activity, agents, permission, plans, routing, settings, signing, skill, tokens
+from . import activity, agents, dedup, permission, plans, routing, settings, signing, skill, tokens
 from .caller import DEFAULT_URL, BoardError, McpCaller, is_connection_failure, unwrap_error
 from .core import Board, board_context
 from .protocol import PROTOCOL
@@ -49,6 +49,9 @@ def _parser() -> argparse.ArgumentParser:
     st = sub.add_parser("steer", help="human guidance for a task"); st.add_argument("task_id"); st.add_argument("text")
     for name in ("pause", "cancel", "resume"):
         c = sub.add_parser(name); c.add_argument("task_id")
+    mg = sub.add_parser("merges", help="proposed merges of memories: list, approve or dismiss one")
+    mg.add_argument("action", nargs="?", default="list", choices=["list", "approve", "dismiss"])
+    mg.add_argument("proposal", nargs="?", help="id:revision, as listed")
     ap = sub.add_parser("approve", help="sign off an agent-created task, or the plan of a split task"); ap.add_argument("task_id")
     ap.add_argument("--plan", help="id:revision of the plan you read")
     pend = sub.add_parser("pending", help="unacknowledged steers for a task"); pend.add_argument("task_id")
@@ -137,6 +140,17 @@ def _agents(args: argparse.Namespace) -> int:
     return 0
 
 
+async def _memory_overview(url: str) -> dict:
+    """Memory counts by context and the merges waiting for a decision."""
+    async with McpCaller(url).open() as caller:
+        listed = await caller.call("memory_list_contexts")
+        counts = {**listed.get("counts", {})}
+        if listed.get("unscopedCount"):
+            counts["(no context)"] = listed["unscopedCount"]
+        return {"memories": {"total": sum(counts.values()), "contexts": counts},
+                "merges": await dedup.proposals(caller)}
+
+
 async def _run(args: argparse.Namespace) -> int:
     context = args.context or board_context(args.project)
     cmd = args.cmd
@@ -181,6 +195,11 @@ async def _run(args: argparse.Namespace) -> int:
             data = {**settings.show(), "kill": KILL_FILE.exists()}
         except (ValueError, OSError, subprocess.TimeoutExpired) as exc:
             print(f"error: {exc}", file=sys.stderr); return 1
+        try:
+            data.update(await _memory_overview(args.url))
+        except BaseException as exc:  # the screen still works while the server is down
+            if not is_connection_failure(exc):
+                raise
         _emit(args, data, "\n".join([f"{k}: {v}" for k, v in data["dispatcher"].items()]
                                     + [f"semantic: {data['semantic']['state']} ({data['semantic']['detail']})",
                                        f"kill switch: {'on' if data['kill'] else 'off'}"]))
@@ -200,6 +219,22 @@ async def _run(args: argparse.Namespace) -> int:
             KILL_FILE.unlink(missing_ok=True)
         print(f"kill switch {'ON' if cmd == 'kill' else 'off'} ({KILL_FILE})"); return 0
 
+    if cmd == "merges":
+        async with McpCaller(args.url).open() as caller:
+            board, backups = Board(caller, context), STATE_DIR / "merged"
+            if args.action == "list":
+                waiting = await dedup.proposals(caller)
+                _emit(args, waiting, "\n\n".join(
+                    f"{p['id']}:{p['revision']}" + (f"  CANNOT APPLY: {p['problem']}" if p["problem"] else "")
+                    + f"\n  new: {p['content']}" + "".join(f"\n  old {s['id'][:8]}: {s['content']}" for s in p["sources"])
+                    for p in waiting) or "(no merges waiting)")
+                return 0
+            proposal, _, revision = (args.proposal or "").rpartition(":")
+            if not proposal or not revision.isdigit():
+                raise BoardError(f"usage: polypack-board merges {args.action} <id:revision>")
+            done = await getattr(dedup, args.action)(board, proposal, int(revision), backups)
+            _emit(args, done, f"{args.action} ok; backup: {done['backup']}")
+        return 0
     human = cmd in ("new", "approve", "steer", "pause", "cancel", "resume", "show", "list", "pending")
     key = signing.load_key(create=cmd in ("new", "approve", "steer", "pause", "cancel", "resume")) if human else None
     async with McpCaller(args.url).open() as caller:

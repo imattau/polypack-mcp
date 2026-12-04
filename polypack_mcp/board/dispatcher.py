@@ -377,7 +377,7 @@ class Dispatcher:
         if self.config.librarian_hours > 0 and self.key and boards:
             try:
                 made = await librarian.run_if_due(next(iter(boards.values())), self.state_dir / "librarian.json",
-                                                  now, self.config.librarian_hours * 3600)
+                                                  now, self.config.librarian_hours * 3600, self.log)
                 if made:
                     self.log("librarian_task", task=made["id"])
             except BoardError as exc:

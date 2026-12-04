@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -54,6 +55,25 @@ def store_path(run=subprocess.run) -> str:
     return found.group(1) if found else str(Path(DEFAULT_STORE).expanduser())
 
 
+def _size(path: str) -> int:
+    try:
+        return os.lstat(path).st_size
+    except OSError:
+        return 0
+
+
+def storage(directory: str) -> dict:
+    """What the memory store takes on disk, in bytes. The embedding model is counted apart."""
+    sizes = {"snapshot": 0, "history": 0, "other": 0, "model": 0}
+    for root, _, files in os.walk(directory):
+        parts = Path(root).relative_to(directory).parts
+        for name in files:
+            kind = ("model" if ".embedding" in parts else "snapshot" if name.startswith("snapshot")
+                    else "history" if name.startswith(("mutations", "wal")) else "other")
+            sizes[kind] += _size(os.path.join(root, name))
+    return {**sizes, "path": directory}
+
+
 def set_semantic(on: bool, run=subprocess.run) -> None:
     server = shutil.which("polypack-mcp") or str(Path.home() / ".local/bin/polypack-mcp")
     command = [server, "embeddings", "setup" if on else "disable", *(["qwen3"] if on else []),
@@ -78,7 +98,11 @@ def _config() -> dict:
 
 def show(run=subprocess.run) -> dict:
     data = agents._read(agents.config_path(), {})
-    return {"dispatcher": {k: data.get(k, v) for k, v in DEFAULTS.items()},
+    try:
+        disk = storage(store_path(run))
+    except (OSError, subprocess.TimeoutExpired):
+        disk = None
+    return {"storage": disk, "dispatcher": {k: data.get(k, v) for k, v in DEFAULTS.items()},
             "configured": bool(data), "semantic": semantic_status(run), "agents": agents.discover()}
 
 
