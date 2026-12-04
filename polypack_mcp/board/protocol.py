@@ -24,6 +24,13 @@ FULL metadata object (patches REPLACE metadata, they do not merge) with
 `status: "claimed"`, `owner: <you>`, `lease_until: <now + 900s>`.
 A "has revision N, expected M" error means another agent won: pick another task.
 
+Skills are how-to instructions the human approved: `skill_find(task=<task>, project=<middle of the context>)`,
+then `skill_get`. Report on each one you use with `skill_comment`, and offer a reusable procedure you worked out
+with `skill_propose` (it waits for the human). Pass `agent=<you>`; call these outside `memory_batch`.
+
+If a memory tool named in a skill is refused: read through `memory_batch` (`memory_list`, `memory_context`,
+`memory_thread`), store with `memory_store_with_link`, and correct a record by storing a linked correction.
+
 While working:
 - Refresh `lease_until` at least every 5 minutes (same full-metadata update).
 - Before each major step, check for human steers:
@@ -47,7 +54,12 @@ bullets, no long paragraphs. Keep your working notes ("looking at...", acknowled
 Finish with exactly one of (each stores a reply linked RESPONDS_TO the task and
 updates metadata.status): done (`result`), blocked (say what you need), or
 handoff (status `open`, owner removed, note what is done and what remains).
-Do this with the MCP tools. `polypack-board complete|block|handoff|heartbeat <task-id> --agent <you> ...` is a
+Do this with the MCP tools: store the reply with `memory_store_with_link(content=<text>, target_memory_id=<task id>,
+relationship="RESPONDS_TO", memory_class="episodic", context="{context}",
+metadata={{"kind": "result" | "blocked" | "handoff", "agent": <you>, "task_id": <task id>}})`, then
+`memory_update` the task's full metadata: `status` "done", "blocked" or "open", `lease_until` removed, and
+for a handoff `owner` removed too.
+`polypack-board complete|block|handoff|heartbeat <task-id> --agent <you> ...` is a
 shortcut only where your shell can reach the server: a sandboxed shell cannot, and trying may interrupt the
 human with an approval request.
 
