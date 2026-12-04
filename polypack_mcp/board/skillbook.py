@@ -31,7 +31,9 @@ async def overview(caller: Caller, key: bytes | None) -> list[dict]:
                 await _assemble(caller, version)
             for proposal in skill["pending"]:
                 proposal["changes"] = changes(skill, proposal)
+                proposal["review"] = review(skill, proposal)
             found.append(skill)
+    _mark_shared(found)
     return found
 
 
@@ -43,11 +45,58 @@ async def _section(caller: Caller, row: dict) -> str | None:
 
 
 async def _assemble(caller: Caller, version: dict) -> None:
-    """Show a version whole, sections included, so the human reads everything they would approve."""
+    """Show a version whole, sections included, so the human reads everything they would approve.
+    "parts" holds the same sections one by one."""
+    version["parts"] = []
     for row in version["sections"]:
         text = await _section(caller, row)
+        version["parts"].append({"id": row["id"], "title": row["title"], "text": text})
         version["content"] += (f"\n\n## {row['title']}  [section {row['id'][:8]}]\n\n"
                                f"{'(MISSING OR ALTERED: this version cannot be used)' if text is None else text}")
+
+
+def _diff(before: str, after: str, label: str) -> str:
+    return "\n".join(difflib.unified_diff(before.splitlines(), after.splitlines(), label, "proposed", lineterm=""))
+
+
+def review(skill: dict, proposal: dict) -> dict:
+    """What approving a proposal changes, section by section: marks each of its parts new, changed
+    (with a diff) or same, and gives the overview's change and the sections it drops."""
+    current = skill["current"]
+    old = current["parts"] if current else []
+    by_id, by_title = {p["id"]: p for p in old}, {p["title"]: p for p in old}
+    for part in proposal["parts"]:
+        before = by_id.get(part["id"]) or by_title.get(part["title"])
+        if before is None:
+            part["status"] = "new"
+        elif before["id"] == part["id"]:
+            part["status"] = "same"
+        else:
+            part["status"] = "changed"
+            part["diff"] = _diff(before["text"] or "", part["text"] or "", f"version {current['version']}")
+    titles = [p["title"] for p in proposal["parts"]]
+    ids = {p["id"] for p in proposal["parts"]}
+    kept = [p["title"] for p in old if p["title"] in titles]
+    overview = f"Use when: {proposal['when']}\n\n{proposal['steps']}"
+    if current:
+        overview = _diff(f"Use when: {current['when']}\n\n{current['steps']}", overview, f"version {current['version']}")
+    return {"overview": overview,
+            "removed": [p["title"] for p in old if p["id"] not in ids and p["title"] not in titles],
+            "reordered": kept != [t for t in titles if t in kept]}
+
+
+def _mark_shared(found: list[dict]) -> None:
+    """Beside each part, the other skills whose version in use holds the same section."""
+    users: dict[str, list[dict]] = {}
+    for skill in found:
+        for part in skill["current"]["parts"] if skill["current"] else []:
+            users.setdefault(part["id"], []).append(skill)
+    for skill in found:
+        for version in [*skill["history"], *skill["pending"]]:
+            for part in version["parts"]:
+                part["usedBy"] = [other["name"] if other["context"] == skill["context"]
+                                  else f"{other['name']} ({other['project'] or 'global'})"
+                                  for other in users.get(part["id"], []) if other is not skill]
 
 
 def changes(skill: dict, proposal: dict) -> str:

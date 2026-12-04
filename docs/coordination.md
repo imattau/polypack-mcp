@@ -271,6 +271,9 @@ the list, so a section cannot change under an approval; one used by a signed ver
 screen shows a version whole, and its changes include the sections. A new section's wording is a new memory, so
 other skills keep the old one until a version of theirs is approved with the new.
 
+The Skills screen lists a version's sections one by one: new and changed ones open with their change,
+the rest closed, each naming the other skills that use it and the reports about it.
+
 ## Model and effort
 
 Each agent uses its own configuration unless you set a value for board runs, on the Settings screen or with:

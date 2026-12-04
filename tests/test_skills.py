@@ -193,6 +193,28 @@ def test_sections_load_on_demand_are_shared_and_pinned_by_approval(tmp_path):
     scenario(fn, tmp_path)
 
 
+def test_the_human_reviews_a_proposal_section_by_section(tmp_path):
+    async def fn(board, d, launcher):
+        parts = [{"title": "Test", "text": "run the tests"}, {"title": "Tag", "text": "tag it"},
+                 {"title": "Push", "text": "push"}]
+        first = await propose(board, "overview", sections=parts)
+        [listed] = await skillbook.overview(board.caller, KEY)
+        assert [p["status"] for p in listed["pending"][0]["parts"]] == ["new"] * 3
+        assert "overview" in listed["pending"][0]["review"]["overview"]
+        await skillbook.approve(board.caller, KEY, ref(first))
+        rows = first["metadata"]["sections"]
+        await propose(board, "also", name="hotfix-package", sections=[{"id": rows[0]["id"]}])
+        await propose(board, "overview", sections=[{"title": "Tag", "text": "tag with -s"}, {"id": rows[0]["id"]}])
+        found = {s["name"]: s for s in await skillbook.overview(board.caller, KEY)}
+        proposal = found["release-package"]["pending"][0]
+        assert [(p["title"], p["status"]) for p in proposal["parts"]] == [("Tag", "changed"), ("Test", "same")]
+        assert "+tag with -s" in proposal["parts"][0]["diff"]
+        assert proposal["review"] == {"overview": "", "removed": ["Push"], "reordered": True}
+        assert found["hotfix-package"]["pending"][0]["parts"][0]["usedBy"] == ["release-package"]
+        assert found["release-package"]["current"]["parts"][0]["usedBy"] == []  # a proposal is not use
+    scenario(fn, tmp_path)
+
+
 def test_a_section_list_cannot_be_swapped_under_a_signature(tmp_path):
     async def fn(board, d, launcher):
         first = await propose(board, "overview", sections=[{"title": "Test", "text": "good"}])
