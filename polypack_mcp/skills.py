@@ -38,6 +38,8 @@ def _key() -> bytes | None:
 def context_for(project: str | None) -> str:
     if project is None:
         return GLOBAL_CONTEXT
+    if board := re.fullmatch(r"omarchy/([\w.-]+)/(?:board|skills)", project):
+        project = board[1]  # agents are told their board context, so take that too
     if not PROJECT.fullmatch(project):
         raise ValueError("project must be a short name: letters, digits, '.', '_' or '-'")
     return f"omarchy/{project}/skills"

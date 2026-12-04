@@ -756,8 +756,9 @@ def create_server(backend: MemoryBackend | None = None, host: str = "127.0.0.1",
     def skill_find(task: str = "", project: str = "default", limit: int = 5) -> dict:
         """Find approved skills (how-to instructions) that fit a task: names and "use when" lines only.
 
-        Call this before starting work, then skill_get for one that fits. project is the board project
-        or repository name; global skills are always included. An empty task lists them all.
+        Call this before starting work, then skill_get for one that fits. project is the middle of your
+        board context (omarchy/<project>/board; the whole context works too), "default" if you have
+        none, or a repository name; global skills are always included. An empty task lists them all.
         """
         with operation_lock.read():
             return skills.find(backend, task, project, limit)

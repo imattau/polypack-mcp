@@ -49,7 +49,9 @@ description: Find, use, comment on and improve the skills (how-to instructions) 
 
 # Skills in Polypack
 
-Skills live in the `polypack` MCP server, not in files. `project` is the board project or repository name.
+Skills live in the `polypack` MCP server, not in files; use its tools, which also work where `polypack-board`
+cannot reach the server. `project` is the middle of your board context (`omarchy/<project>/board`), `default` if
+you have none, or a repository name.
 
 1. **Before a task:** `skill_find(task, project)`. If one fits, `skill_get(name, project)` and follow it.
 2. **After using it:** `skill_comment(skill_id, "worked")`.

@@ -132,6 +132,13 @@ def test_replies_fix_tasks_and_the_librarian_follow_up(tmp_path):
     scenario(fn, tmp_path)
 
 
+def test_a_board_context_is_accepted_as_the_project():
+    for given in ("demo", "omarchy/demo/board", "omarchy/demo/skills"):
+        assert skills.context_for(given) == "omarchy/demo/skills"
+    with pytest.raises(ValueError):
+        skills.context_for("omarchy/demo/other")
+
+
 def test_a_reply_that_starts_with_a_dash_stays_text():
     from polypack_mcp.board.cli import _parser
     args = _parser().parse_args(["--project", "demo", "--json", "skills", "reply", "c1", "--text=-x only"])
