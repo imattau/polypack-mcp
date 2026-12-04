@@ -221,6 +221,46 @@ screen uses these.
 Offers and the settings screen list only agents the Omarchy Agents panel itself shows (those with usage, limits, a
 balance or a plan), plus any already enabled. `polypack-board agents` still lists everything installed.
 
+## Skills
+
+Skills are how-to instructions kept in Polypack instead of in a file per agent. A version is a procedural
+memory (`kind: skill`) in `omarchy/<project>/skills`, or `omarchy/skills` for global ones.
+
+| Tool | Does |
+|---|---|
+| `skill_find(task, project)` | approved skills that fit: name and "use when" only |
+| `skill_get(name, project)` | the version in use, with open comments |
+| `skill_propose(name, when, steps, ...)` | a new skill or version; waits for you |
+| `skill_comment(skill_id, type, note)` | `worked`, `problem`, `outdated` or `suggestion` |
+
+Nothing an agent writes is used until you approve it:
+
+```
+polypack-board skills                       # all skills and what is waiting
+polypack-board skills show <name>           # text in use, proposals as diffs, comments
+polypack-board skills approve <id:revision> # a proposal, or an earlier version to go back to
+polypack-board skills dismiss <id:revision> # delete a proposal (backed up first)
+polypack-board skills retire <name>         # withdraw it from use
+polypack-board skills global <name>         # share it with every project
+polypack-board skills dismiss-comment <id>
+polypack-board skills reply <comment id> "text"   # signed; agents see it beside the comment
+polypack-board skills fix <name>            # a task for an agent to answer the open comments
+polypack-board skills import                # list SKILL.md files on disk
+polypack-board skills import <path> ...     # save them as proposals; files are left in place
+```
+
+(`--project` goes before `skills`: `polypack-board --project <p> skills retire <name>`.) Approval is a signature with your human key over the version's text,
+scope and the comments it closes. The server refuses to alter or delete a signed version without a newer
+signature. As with steers, this is a speed bump, not a security boundary: an agent that can read your key or
+edit the store's files can get round it. Skills are text only; nothing stored in them is run by Polypack.
+
+`polypack-board skill install` also installs `polypack-skills`, the file that tells agents this process.
+Task briefings name up to three approved skills that may fit.
+
+The daily librarian is told which skills have new `problem` or `outdated` reports and no proposal waiting (names
+and ids only), and may propose a fix. The board's **Skills** screen does the reading and deciding.
+Skill files longer than 16000 characters are not imported.
+
 ## Splitting tasks
 
 With `"planning": true` (settings: "Split new tasks"), a task you create for no particular agent is first looked at by

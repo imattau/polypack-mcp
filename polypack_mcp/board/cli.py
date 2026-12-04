@@ -13,7 +13,7 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
-from . import activity, agents, confine, dedup, permission, plans, routing, settings, signing, skill, tokens
+from . import activity, agents, confine, dedup, permission, plans, routing, settings, signing, skill, skillbook, tokens
 from .caller import DEFAULT_URL, BoardError, McpCaller, is_connection_failure, unwrap_error
 from .core import Board, board_context
 from .protocol import PROTOCOL
@@ -52,6 +52,14 @@ def _parser() -> argparse.ArgumentParser:
     mg = sub.add_parser("merges", help="proposed merges of memories: list, approve or dismiss one")
     mg.add_argument("action", nargs="?", default="list", choices=["list", "approve", "dismiss"])
     mg.add_argument("proposal", nargs="?", help="id:revision, as listed")
+    sks = sub.add_parser("skills", help="skills kept in Polypack: list, show <name>, approve/dismiss <id:revision>, "
+                                        "retire/global/fix <name>, reply <comment id> <text>, dismiss-comment <id>, "
+                                        "import [SKILL.md ...]")
+    sks.add_argument("action", nargs="?", default="list", choices=["list", "show", "approve", "dismiss", "retire",
+                                                                  "global", "fix", "reply", "dismiss-comment", "import"])
+    sks.add_argument("target", nargs="?")
+    sks.add_argument("rest", nargs="*")
+    sks.add_argument("--text", help="with reply: the reply; --text=... if it starts with a dash")
     cf = sub.add_parser("confine", help="run an agent so it can write only to this folder: confine <agent> -- <command>")
     cf.add_argument("name"); cf.add_argument("command", nargs=argparse.REMAINDER)
     ap = sub.add_parser("approve", help="sign off an agent-created task, or the plan of a split task"); ap.add_argument("task_id")
@@ -153,6 +161,97 @@ async def _memory_overview(url: str) -> dict:
                 "merges": await dedup.proposals(caller)}
 
 
+def _skill_summary(s: dict) -> str:
+    current = s["current"]
+    state = f"version {current['version']}" if current else "retired" if s["history"] else "new"
+    notes = [c for c in s["comments"] if c["type"] != "worked"]
+    lines = [f"{s['name']}  [{s['context']}]  {state}  worked={len(s['comments']) - len(notes)} comments={len(notes)}"]
+    lines += [f"  waiting: {p['id']}:{p['revision']} by {p['agent']}" for p in s["pending"]]
+    return "\n".join(lines)
+
+
+def _skill_detail(s: dict) -> str:
+    out = [_skill_summary(s)]
+    for v in s["history"]:
+        used = " (in use)" if s["current"] and v["id"] == s["current"]["id"] else ""
+        out.append(f"  version {v['version']} {v['id']}:{v['revision']} {v['state']}{used}")
+    if s["current"]:
+        out += ["", s["current"]["content"]]
+    for p in s["pending"]:
+        out += ["", f"--- proposed by {p['agent']}: {p['id']}:{p['revision']}", skillbook.changes(s, p)]
+        if s["current"] and p["improves"] != s["current"]["id"]:
+            out.append("(written against an older version than the one in use)")
+        if p["addresses"]:
+            out.append(f"closes comments: {', '.join(p['addresses'])}")
+    out.append("")
+    for c in s["comments"]:
+        if c["type"] != "worked":
+            out.append(f"{c['type']:10} {c['agent']} {c['date']} {c['id']}: {c['note']}")
+            out += [f"           you replied: {r}" for r in c["humanReplies"]]
+    return "\n".join(out).rstrip()
+
+
+async def _skills(args: argparse.Namespace, caller) -> int:
+    action, target = args.action, args.target
+    signs = action in ("approve", "retire", "global", "fix", "reply")
+    if action == "import":
+        return await _import(args, caller, [p for p in [target, *args.rest] if p])
+    key = signing.load_key(create=signs)
+    if action == "list":
+        rows = await skillbook.overview(caller, key)
+        _emit(args, rows, "\n".join(map(_skill_summary, rows)) or "(no skills)")
+        return 0
+    if not target or ((args.rest or args.text) and action != "reply"):
+        wanted = "id:revision" if action in ("approve", "dismiss") else "comment id> <text" if action == "reply" else "name or id"
+        raise BoardError(f"usage: polypack-board skills {action} <{wanted}>")
+    if action == "show":
+        rows = [s for s in await skillbook.overview(caller, key) if s["name"] == target]
+        if not rows:
+            raise BoardError(f"no skill named {target!r}")
+        _emit(args, rows, "\n\n".join(map(_skill_detail, rows)))
+    elif action == "approve":
+        done = await skillbook.approve(caller, key, target)
+        _emit(args, done, f"approved {done['id']}")
+    elif action == "dismiss":
+        done = await skillbook.dismiss(caller, key, target, STATE_DIR / "merged")
+        _emit(args, done, f"dismissed; backup: {done['backup']}")
+    elif action == "retire":
+        n = await skillbook.retire(caller, key, target, args.project)
+        _emit(args, {"retired": n}, f"retired {n} version(s)")
+    elif action == "global":
+        n = await skillbook.make_global(caller, key, target, args.project)
+        _emit(args, {"moved": n}, f"{target} is now global")
+    elif action == "fix":
+        task = await skillbook.ask_fix(caller, key, target, args.project)
+        _emit(args, task, f"task {task['id']}")
+    elif action == "reply":
+        made = await skillbook.reply(caller, key, target, args.text or " ".join(args.rest))
+        _emit(args, {"id": made}, "replied")
+    else:
+        await skillbook.dismiss_comment(caller, target)
+        _emit(args, {"dismissed": target}, "comment dismissed")
+    return 0
+
+
+async def _import(args: argparse.Namespace, caller, paths: list[str]) -> int:
+    if not paths:
+        found = [str(p) for p in skillbook.skill_files()]
+        _emit(args, found, "\n".join(found + ["Import any with: polypack-board skills import <path> ..."])
+              if found else "(no skill files found)")
+        return 0
+    results, failed = [], 0
+    for path in paths:
+        try:
+            made = await skillbook.import_file(caller, Path(path), args.project)
+            results.append({"path": path, "name": made["name"], "id": made["id"]})
+        except BoardError as exc:
+            failed += 1
+            results.append({"path": path, "error": str(exc)})
+    _emit(args, results, "\n".join(f"skipped: {r['error']}" if "error" in r else
+                                   f"{r['name']}: waiting for approval (skills show {r['name']})" for r in results))
+    return 1 if failed else 0
+
+
 async def _run(args: argparse.Namespace) -> int:
     context = args.context or board_context(args.project)
     cmd = args.cmd
@@ -229,6 +328,9 @@ async def _run(args: argparse.Namespace) -> int:
             KILL_FILE.unlink(missing_ok=True)
         print(f"kill switch {'ON' if cmd == 'kill' else 'off'} ({KILL_FILE})"); return 0
 
+    if cmd == "skills":
+        async with McpCaller(args.url).open() as caller:
+            return await _skills(args, caller)
     if cmd == "merges":
         async with McpCaller(args.url).open() as caller:
             board, backups = Board(caller, context), STATE_DIR / "merged"

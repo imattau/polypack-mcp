@@ -25,6 +25,7 @@ def test_stdio_protocol_lists_surface_and_round_trips_memory():
                 "memory_supersede", "memory_consolidate", "memory_link", "memory_unlink",
                 "memory_thread", "memory_store_batch", "memory_link_batch",
                 "memory_store_with_link", "graph_query", "memory_batch", "memory_list",
+                "skill_find", "skill_get", "skill_propose", "skill_comment",
             }
             store_tool = next(tool for tool in tools.tools if tool.name == "memory_store")
             assert store_tool.inputSchema["properties"]["memory_class"]["enum"] == [

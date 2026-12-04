@@ -58,7 +58,7 @@ def test_the_skill_installs_updates_and_leaves_other_files_alone(tmp_path):
     theirs.parent.mkdir(parents=True)
     theirs.write_text("mine")
     states = skill.install(tmp_path)
-    assert sorted(states.values()) == ["installed", "not ours"] and not (tmp_path / ".codex").exists()
+    assert sorted(states.values()) == ["installed"] * 3 + ["not ours"] and not (tmp_path / ".codex").exists()
     ours = tmp_path / ".agents/skills/polypack-board/SKILL.md"
     ours.write_text(skill.MARKER)
     skill.refresh(tmp_path)

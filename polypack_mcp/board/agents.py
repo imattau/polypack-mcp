@@ -23,9 +23,10 @@ CLAUDE_HOOKS = json.dumps({"hooks": {"PermissionRequest": [{"matcher": "*", "hoo
     {"type": "command", "command": "polypack-board permission-hook", "timeout": 600}]}]}})
 
 # Some agents cannot ask in background mode, so dispatched runs pre-approve just what the board needs:
-# reading tasks, updating them, adding linked replies and linking memories. Nothing that deletes.
+# reading tasks, updating them, adding linked replies, linking memories and using skills. Nothing that deletes.
+SKILL_TOOLS = ("skill_find", "skill_get", "skill_propose", "skill_comment")  # proposals wait for the human
 BOARD_TOOLS = ("memory_recall", "memory_get", "graph_query", "memory_update", "memory_store_with_link", "memory_link",
-               "memory_batch")  # memory_batch only reads
+               "memory_batch", *SKILL_TOOLS)  # memory_batch only reads
 CODEX_LAUNCH = ["codex", "exec", "--json", "--sandbox", "workspace-write", "--skip-git-repo-check"]
 for _tool in BOARD_TOOLS:
     CODEX_LAUNCH += ["-c", f'mcp_servers.{SERVER_NAME}.tools.{_tool}.approval_mode="approve"']
@@ -104,21 +105,36 @@ def _without(argv: list[str], *tools: str) -> list[str]:
             if not names(part) and not (part == "-c" and names(argv[i + 1]))]
 
 
-_BEFORE_BATCH_AGY = json.dumps({"permissions": {"allow": [f"mcp({SERVER_NAME}/{t})"
-                                                          for t in BOARD_TOOLS if t != "memory_batch"]}})
+def _agy_allow(tools, *more: str) -> str:
+    return json.dumps({"permissions": {"allow": [*more, *(f"mcp({SERVER_NAME}/{t})" for t in tools)]}})
+
+
+_BEFORE_SKILLS = tuple(t for t in BOARD_TOOLS if t not in SKILL_TOOLS)
+_BEFORE_BATCH_AGY = _agy_allow(t for t in _BEFORE_SKILLS if t != "memory_batch")
+_COPILOT_BEFORE_SKILLS = [p for p in COPILOT_ALLOW if not any(f"({t})" in p for t in SKILL_TOOLS)]
+
+
+def _swap(agent: str, old: str, new: str) -> list[str]:
+    return [new if part == old else part for part in SUPPORTED[agent].launch]
+
+
 PREVIOUS = {
     "claude": [["claude", "-p", "--permission-mode", "auto", "--output-format", "stream-json", "--verbose",
-                "--settings", CLAUDE_HOOKS, "--", "{prompt}"]],
-    "codex": [_without(CODEX_LAUNCH, "memory_batch"), _without(CODEX_LAUNCH, "memory_batch", "memory_link")],
+                "--settings", CLAUDE_HOOKS, "--", "{prompt}"],
+               _swap("claude", CLAUDE_ALLOW, ",".join(f"mcp__{SERVER_NAME}__{t}" for t in _BEFORE_SKILLS))],
+    "codex": [_without(CODEX_LAUNCH, *SKILL_TOOLS), _without(CODEX_LAUNCH, *SKILL_TOOLS, "memory_batch"),
+              _without(CODEX_LAUNCH, *SKILL_TOOLS, "memory_batch", "memory_link")],
     "opencode": [_TERMINAL + ["opencode", "--prompt={prompt}"],
                  ["opencode", "run", "--standalone", "--format", "json", "--", "{prompt}"]],
     "agy": [_TERMINAL + ["agy", "--prompt-interactive={prompt}"],
             ["agy", "--settings", _BEFORE_BATCH_AGY, "--output-format", "stream-json", "--print={prompt}"],
-            ["agy", "--settings", AGY_SETTINGS, "--output-format", "stream-json", "--print={prompt}"]],
+            ["agy", "--settings", _agy_allow(_BEFORE_SKILLS), "--output-format", "stream-json", "--print={prompt}"],
+            _swap("agy", AGY_WORK_SETTINGS, _agy_allow(_BEFORE_SKILLS, "command(*)"))],
     "amp": [_TERMINAL + ["bash", "-c", 'printf "%s\\n" "$1" | exec amp', "amp", "{prompt}"]],
     "copilot": [_TERMINAL + ["copilot", "--interactive={prompt}"],
-                ["copilot", *[p for p in COPILOT_ALLOW if "memory_batch" not in p], "--no-ask-user",
-                 "--output-format", "json", "--prompt={prompt}"]],
+                ["copilot", *[p for p in _COPILOT_BEFORE_SKILLS if "memory_batch" not in p], "--no-ask-user",
+                 "--output-format", "json", "--prompt={prompt}"],
+                ["copilot", *_COPILOT_BEFORE_SKILLS, "--no-ask-user", "--output-format", "json", "--prompt={prompt}"]],
     "hermes": [_TERMINAL + ["env", "-u", "HERMES_SESSION_SOURCE", "hermes", "chat", "--tui", "--query={prompt}"]],
     "pi": [_TERMINAL + ["pi", "--", "{prompt}"]],
     "openclaw": [_TERMINAL + ["omarchy-launch-openclaw", "--tui", "--message", "{prompt}"]],

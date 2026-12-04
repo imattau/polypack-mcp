@@ -37,7 +37,7 @@ def is_connection_failure(exc: BaseException) -> bool:
 
 
 class Caller(Protocol):
-    async def call(self, name: str, **arguments: Any) -> Any: ...
+    async def call(self, name: str, /, **arguments: Any) -> Any: ...
 
 
 def _unwrap(result: Any) -> Any:
@@ -60,7 +60,7 @@ class SessionCaller:
     def __init__(self, session: Any) -> None:
         self.session = session
 
-    async def call(self, name: str, **arguments: Any) -> Any:
+    async def call(self, name: str, /, **arguments: Any) -> Any:
         return _unwrap(await self.session.call_tool(name, arguments))
 
 

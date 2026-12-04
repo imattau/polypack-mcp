@@ -13,6 +13,7 @@ from contextlib import contextmanager
 from threading import Condition, Event, RLock, Thread
 from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 
+from . import skills
 from .backend import MemoryBackend, MemoryClass
 
 
@@ -568,6 +569,7 @@ def create_server(backend: MemoryBackend | None = None, host: str = "127.0.0.1",
         if not isinstance(patch, dict) or not patch:
             raise ValueError("patch must be a non-empty object")
         with operation_lock.write():
+            skills.guard_update(backend.get(memory_id), patch)
             return backend.update(memory_id, patch, expected_revision=expected_revision)
 
     @mcp.tool()
@@ -595,6 +597,7 @@ def create_server(backend: MemoryBackend | None = None, host: str = "127.0.0.1",
         if not confirm:
             raise ValueError("memory_delete requires confirm=true")
         with operation_lock.write():
+            skills.guard_delete(backend.get(memory_id))
             return backend.delete(memory_id, expected_revision=expected_revision)
 
     @mcp.tool()
@@ -748,6 +751,41 @@ def create_server(backend: MemoryBackend | None = None, host: str = "127.0.0.1",
         """
         with operation_lock.write():
             return backend.link_batch(links)
+
+    @mcp.tool()
+    def skill_find(task: str = "", project: str = "default", limit: int = 5) -> dict:
+        """Find approved skills (how-to instructions) that fit a task: names and "use when" lines only.
+
+        Call this before starting work, then skill_get for one that fits. project is the board project
+        or repository name; global skills are always included. An empty task lists them all.
+        """
+        with operation_lock.read():
+            return skills.find(backend, task, project, limit)
+
+    @mcp.tool()
+    def skill_get(name: str, project: str = "default") -> dict:
+        """The approved version of a skill, with agents' open comments on it."""
+        with operation_lock.read():
+            return skills.get(backend, name, project)
+
+    @mcp.tool()
+    def skill_propose(name: str, when: str, steps: str, project: str = "default", agent: str = "unknown",
+                      addresses: list[str] | None = None) -> dict:
+        """Propose a new skill, or a better version of one with the same name. It is not used until the
+        human approves it. when says what situation calls for it; steps is the full text, including how
+        to check it worked and known pitfalls. addresses lists the comment ids this version fixes.
+        Never include secrets.
+        """
+        with operation_lock.write():
+            return skills.propose(backend, service, name, when, steps, project, agent, addresses)
+
+    @mcp.tool()
+    def skill_comment(skill_id: str, type: str, note: str = "", agent: str = "unknown") -> dict:
+        """Report on a skill version after using it. type is worked, problem, outdated or suggestion;
+        a note is needed for all but worked. This changes nothing in the skill itself.
+        """
+        with operation_lock.write():
+            return skills.comment(backend, service, skill_id, type, note, agent)
 
     @mcp.tool()
     def graph_query(operation: str, id: str | None = None, source: str | None = None,
