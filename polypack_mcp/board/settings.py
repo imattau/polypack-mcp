@@ -10,7 +10,7 @@ import subprocess
 import urllib.request
 from pathlib import Path
 
-from . import agents
+from . import agents, tuning
 
 SETUP_UNIT = "polypack-semantic-setup"
 HELPER = "http://127.0.0.1:8766/health"
@@ -102,7 +102,11 @@ def show(run=subprocess.run) -> dict:
         disk = storage(store_path(run))
     except (OSError, subprocess.TimeoutExpired):
         disk = None
-    return {"storage": disk, "dispatcher": {k: data.get(k, v) for k, v in DEFAULTS.items()},
+    chosen = data.get("tuning", {})
+    tunable = [{"name": name, "model": chosen.get(name, {}).get("model", ""),
+                "effort": chosen.get(name, {}).get("effort", ""), "efforts": list(tuning.EFFORTS[name])}
+               for name in data.get("agents", {}) if name in tuning.SUPPORTED]
+    return {"tuning": tunable, "storage": disk, "dispatcher": {k: data.get(k, v) for k, v in DEFAULTS.items()},
             "configured": bool(data), "semantic": semantic_status(run), "agents": agents.discover()}
 
 
@@ -113,7 +117,17 @@ def change(key: str, value: str, run=subprocess.run, has_key: bool = True) -> No
         set_semantic(value == "on", run)
         return
     data = _config()
-    if key == "routing":
+    if key.startswith(("model.", "effort.")):
+        what, _, agent = key.partition(".")
+        chosen = data.setdefault("tuning", {}).setdefault(agent, {})
+        if value in ("", "default"):
+            chosen.pop(what, None)
+        else:
+            tuning.check(agent, what, value)
+            chosen[what] = value
+        if not chosen:
+            del data["tuning"][agent]
+    elif key == "routing":
         if value not in ("pace", "rotate"):
             raise ValueError("routing must be pace or rotate")
         data[key] = value

@@ -13,7 +13,7 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
-from . import activity, agents, confine, dedup, permission, plans, routing, settings, signing, skill, skillbook, tokens
+from . import activity, agents, confine, dedup, permission, plans, routing, settings, signing, skill, skillbook, tokens, tuning
 from .caller import DEFAULT_URL, BoardError, McpCaller, is_connection_failure, unwrap_error
 from .core import Board, board_context
 from .protocol import PROTOCOL
@@ -84,6 +84,8 @@ def _parser() -> argparse.ArgumentParser:
     se.add_argument("key", nargs="?"); se.add_argument("value", nargs="?")
     act = sub.add_parser("activity", help="latest output of a task's background agent"); act.add_argument("task_id")
     sub.add_parser("permission-hook", help="Claude Code hook: ask about a permission request on the desktop")
+    md = sub.add_parser("models", help="model names an agent offers, to use with settings model.<agent> <name>")
+    md.add_argument("name")
     sub.add_parser("usage", help="how each enabled agent is ranked right now")
     sub.add_parser("tokens", help="average tokens per background run, with and without a briefing")
     sub.add_parser("kill", help="stop the dispatcher launching or running agents")
@@ -281,6 +283,10 @@ async def _run(args: argparse.Namespace) -> int:
     if cmd == "init-key":
         existed = signing.DEFAULT_KEY_PATH.exists(); signing.load_key(create=True)
         print(f"{'Key already exists' if existed else 'Created'}: {signing.DEFAULT_KEY_PATH}"); return 0
+    if cmd == "models":
+        found = tuning.models(args.name)
+        _emit(args, found, "\n".join(found) or f"({args.name} lists no models; type a name)")
+        return 0
     if cmd == "usage":
         names = [r["name"] for r in agents.discover() if r["enabled"]]
         router, now = routing.Router(), time.time()

@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Any, Callable, Protocol
 from urllib.parse import urlsplit
 
-from . import activity, agents, briefing, librarian, permission, plans, routing, signing, skill, tokens
+from . import activity, agents, briefing, librarian, permission, plans, routing, signing, skill, tokens, tuning
 from .caller import DEFAULT_URL, BoardError, ConflictError, McpCaller, is_connection_failure, unwrap_error
 from .cli import KILL_FILE
 from .core import BLOCKED, CANCELLED, CLAIMED, OPEN, PAUSED, Board, board_context, DONE
@@ -39,6 +39,7 @@ class Config:
     url: str = DEFAULT_URL
     projects: dict[str, dict[str, Any]] = field(default_factory=dict)  # allow-list: name -> {"cwd": ...}
     agents: dict[str, list[str]] = field(default_factory=dict)
+    tuning: dict[str, dict[str, str]] = field(default_factory=dict)  # agent -> {"model": ..., "effort": ...}
     max_concurrent: int = 2
     max_launches_per_hour: int = 6
     launch_limit: bool = True  # False lifts the hourly cap; max_concurrent still applies
@@ -428,6 +429,8 @@ class Dispatcher:
                                                                  context=board.context, owner=owner)
                 if task["metadata"].get(librarian.NAME):
                     template = restrict(template)
+                # Before the prompt goes in, so nothing a task says can look like part of the command.
+                template = tuning.apply(agent, template, self.config.tuning.get(agent, {}))
                 argv = [part.replace("{prompt}", prompt) for part in template]
                 cwd = os.path.expanduser(self.config.projects[project].get("cwd", "")) or None
                 try:

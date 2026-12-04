@@ -261,6 +261,21 @@ The daily librarian is told which skills have new `problem` or `outdated` report
 and ids only), and may propose a fix. The board's **Skills** screen does the reading and deciding.
 Skill files longer than 16000 characters are not imported.
 
+## Model and effort
+
+Each agent uses its own configuration unless you set a value for board runs, on the Settings screen or with:
+
+```
+polypack-board models codex                    # names the agent offers, where it can be asked
+polypack-board settings model.codex gpt-6-sol
+polypack-board settings effort.codex high      # "default" clears either
+```
+
+Supported for Claude, Codex, Antigravity, Hermes (`--reasoning`) and OpenCode, which takes effort as part of the
+model (`provider/model#variant`). The choice is added to the launch command as each task starts; the agent's own
+settings files are not changed. A model name the agent does not know makes the run fail, and a command you edited
+to choose a model or effort itself keeps its own.
+
 ## Splitting tasks
 
 With `"planning": true` (settings: "Split new tasks"), a task you create for no particular agent is first looked at by
