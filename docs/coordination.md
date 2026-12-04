@@ -117,7 +117,8 @@ limits, so five agents and the summary use six launches.
 ## Delivery, claims and restarts
 
 A signed human steer on a done, cancelled or blocked task (not a split one waiting on its steps, and not an archived
-one) reopens it, preferably for the agent that had it. While a launched process is running, the dispatcher renews its
+one) reopens it, preferably for the agent that had it. A message from the human also approves a task that was not
+approved, including one an agent proposed; paused and archived tasks stay as they are. While a launched process is running, the dispatcher renews its
 claim, for at most `max_run_seconds` (default 3600). Restarts, early exits, lapsed claims and the time limit are
 noted on the task's thread.
 

@@ -41,3 +41,18 @@ def test_a_message_nobody_will_act_on_says_so(tmp_path):
         await board.steer(job["id"], "anyone?")
         assert "paused" in (await notes())[0]
     scenario(fn, tmp_path)
+
+
+def test_a_human_message_needs_no_separate_approval(tmp_path):
+    async def fn(board, d, launcher):
+        for status in ("done", "open"):
+            job = await new_task(board, f"{status} job", approved=False, created_by="claude")
+            await board._cas(job["id"], lambda m: {**m, "status": status})
+            await board.steer(job["id"], "carry on")
+            task = await board.get_task(job["id"])
+            assert board.is_approved(task) and task["metadata"]["status"] == "open"
+            assert not [m for m in await board.thread(job["id"]) if "no agent will act" in m["content"]]
+        held = await new_task(board, "agent idea", approved=False, created_by="claude")
+        await board.steer(held["id"], "an agent says go", author="claude")
+        assert not board.is_approved(await board.get_task(held["id"]))
+    scenario(fn, tmp_path)

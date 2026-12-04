@@ -213,6 +213,10 @@ class Board:
                             retries=5)
             await self.approve(task_id)
         elif author == "human" and self.key:
+            # A message from the human is their go-ahead: they are not asked to approve as well.
+            task = await self.get_task(task_id)
+            if not task["context"].endswith("/archive") and not self.is_approved(task):
+                await self.approve(task_id)
             await self._reopen(task_id)
             if why := self._unheard(await self.get_task(task_id)):
                 await self.reply(task_id, "dispatcher", f"Your message is saved, but no agent will act on it yet: {why}")
@@ -227,8 +231,6 @@ class Board:
             return "this task is paused. /resume it."
         if meta.get("status") == BLOCKED and meta.get("children"):
             return "this task is waiting on its sub-tasks. Send the message to one of them."
-        if meta.get("status") != CLAIMED and not self.is_approved(task):
-            return "this task has not been approved. /approve it."
         return ""
 
     async def _reopen(self, task_id: str) -> None:
