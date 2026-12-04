@@ -34,6 +34,19 @@ CODEX_LAUNCH += ["--", "{prompt}"]
 AGY_SETTINGS = json.dumps({"permissions": {"allow": [f"mcp({SERVER_NAME}/{t})" for t in BOARD_TOOLS]}})
 COPILOT_ALLOW = [f"--allow-tool={SERVER_NAME}({t})" for t in BOARD_TOOLS]
 
+# Every agent gets the same room: read, edit and run commands inside the task's folder.
+# Claude and Codex have their own sandboxes; Antigravity and OpenCode are wrapped in ours.
+# Hermes does its work in its own gateway service, out of reach of either.
+CLAUDE_SETTINGS = json.dumps({**json.loads(CLAUDE_HOOKS), "sandbox": {
+    "enabled": True, "autoAllowBashIfSandboxed": True, "allowUnsandboxedCommands": False}})
+CLAUDE_ALLOW = ",".join(f"mcp__{SERVER_NAME}__{t}" for t in BOARD_TOOLS)
+# Commands are allowed for agy because the sandbox around it is what limits them.
+AGY_WORK_SETTINGS = json.dumps({"permissions": {"allow": ["command(*)", *json.loads(AGY_SETTINGS)["permissions"]["allow"]]}})
+
+
+def _confined(agent: str, *argv: str) -> list[str]:
+    return ["polypack-board", "confine", agent, "--", *argv]
+
 
 @dataclass(frozen=True)
 class Support:
@@ -45,17 +58,18 @@ class Support:
 
 
 SUPPORTED = {
-    "claude": Support(["claude", "-p", "--permission-mode", "auto", "--output-format", "stream-json", "--verbose",
-                       "--settings", CLAUDE_HOOKS, "--", "{prompt}"],
+    "claude": Support(["claude", "-p", "--permission-mode", "acceptEdits", "--output-format", "stream-json",
+                       "--verbose", "--settings", CLAUDE_SETTINGS, "--allowedTools", CLAUDE_ALLOW, "--", "{prompt}"],
                       ["claude", "mcp", "add", "--scope", "user", "--transport", "http", SERVER_NAME, "{url}"],
                       ".claude.json", rf'"{SERVER_NAME}"\s*:\s*\{{'),
     "codex": Support(CODEX_LAUNCH,
                      ["codex", "mcp", "add", SERVER_NAME, "--url", "{url}"],
                      ".codex/config.toml", rf'(?m)^\[mcp_servers\.{SERVER_NAME}\]'),
-    "opencode": Support(["opencode", "run", "--standalone", "--format", "json", "--", "{prompt}"],
+    "opencode": Support(_confined("opencode", "opencode", "run", "--standalone", "--format", "json", "--", "{prompt}"),
                         ["opencode", "mcp", "add", "--global", "--url", "{url}", SERVER_NAME],
                         ".config/opencode/opencode.json", rf'"{SERVER_NAME}"\s*:\s*\{{'),
-    "agy": Support(["agy", "--settings", AGY_SETTINGS, "--output-format", "stream-json", "--print={prompt}"],
+    "agy": Support(_confined("agy", "agy", "--mode", "accept-edits", "--settings", AGY_WORK_SETTINGS,
+                             "--output-format", "stream-json", "--print={prompt}"),
                    ["agy", "mcp", "add", SERVER_NAME, "{url}"],
                    ".gemini/config/mcp_config.json", rf'"{SERVER_NAME}"\s*:\s*\{{'),
     "amp": Support(["amp", "--stream-json", "--execute={prompt}"],
@@ -93,10 +107,14 @@ def _without(argv: list[str], *tools: str) -> list[str]:
 _BEFORE_BATCH_AGY = json.dumps({"permissions": {"allow": [f"mcp({SERVER_NAME}/{t})"
                                                           for t in BOARD_TOOLS if t != "memory_batch"]}})
 PREVIOUS = {
+    "claude": [["claude", "-p", "--permission-mode", "auto", "--output-format", "stream-json", "--verbose",
+                "--settings", CLAUDE_HOOKS, "--", "{prompt}"]],
     "codex": [_without(CODEX_LAUNCH, "memory_batch"), _without(CODEX_LAUNCH, "memory_batch", "memory_link")],
-    "opencode": [_TERMINAL + ["opencode", "--prompt={prompt}"]],
+    "opencode": [_TERMINAL + ["opencode", "--prompt={prompt}"],
+                 ["opencode", "run", "--standalone", "--format", "json", "--", "{prompt}"]],
     "agy": [_TERMINAL + ["agy", "--prompt-interactive={prompt}"],
-            ["agy", "--settings", _BEFORE_BATCH_AGY, "--output-format", "stream-json", "--print={prompt}"]],
+            ["agy", "--settings", _BEFORE_BATCH_AGY, "--output-format", "stream-json", "--print={prompt}"],
+            ["agy", "--settings", AGY_SETTINGS, "--output-format", "stream-json", "--print={prompt}"]],
     "amp": [_TERMINAL + ["bash", "-c", 'printf "%s\\n" "$1" | exec amp', "amp", "{prompt}"]],
     "copilot": [_TERMINAL + ["copilot", "--interactive={prompt}"],
                 ["copilot", *[p for p in COPILOT_ALLOW if "memory_batch" not in p], "--no-ask-user",

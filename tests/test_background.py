@@ -60,14 +60,16 @@ def test_codex_preapproves_only_the_board_tools():
 def test_claude_runs_in_the_background_without_skipping_permissions():
     argv = agents.launch_argv("claude")
     assert not is_windowed(argv)
-    assert "--allowedTools" not in argv and not any("dangerously" in part for part in argv)
+    allowed = argv[argv.index("--allowedTools") + 1].split(",")  # the board tools and nothing else
+    assert allowed == [f"mcp__polypack__{t}" for t in agents.BOARD_TOOLS]
+    assert not any("dangerously" in part for part in argv)
 
 
 def test_every_agent_runs_in_the_background_without_a_bypass_flag():
     for name in agents.SUPPORTED:
         argv = agents.launch_argv(name)
         assert not is_windowed(argv), name
-        flags = [part for part in argv if part != agents.CLAUDE_HOOKS]
+        flags = [part for part in argv if part not in (agents.CLAUDE_HOOKS, agents.CLAUDE_SETTINGS)]
         assert not {"--auto", "--yolo", "-z", "--allow-all", "--allow-all-tools", "--accept-hooks"} & set(flags), name
         assert not any("dangerously" in part for part in flags), name
 

@@ -13,7 +13,7 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
-from . import activity, agents, dedup, permission, plans, routing, settings, signing, skill, tokens
+from . import activity, agents, confine, dedup, permission, plans, routing, settings, signing, skill, tokens
 from .caller import DEFAULT_URL, BoardError, McpCaller, is_connection_failure, unwrap_error
 from .core import Board, board_context
 from .protocol import PROTOCOL
@@ -52,6 +52,8 @@ def _parser() -> argparse.ArgumentParser:
     mg = sub.add_parser("merges", help="proposed merges of memories: list, approve or dismiss one")
     mg.add_argument("action", nargs="?", default="list", choices=["list", "approve", "dismiss"])
     mg.add_argument("proposal", nargs="?", help="id:revision, as listed")
+    cf = sub.add_parser("confine", help="run an agent so it can write only to this folder: confine <agent> -- <command>")
+    cf.add_argument("name"); cf.add_argument("command", nargs=argparse.REMAINDER)
     ap = sub.add_parser("approve", help="sign off an agent-created task, or the plan of a split task"); ap.add_argument("task_id")
     ap.add_argument("--plan", help="id:revision of the plan you read")
     pend = sub.add_parser("pending", help="unacknowledged steers for a task"); pend.add_argument("task_id")
@@ -154,6 +156,14 @@ async def _memory_overview(url: str) -> dict:
 async def _run(args: argparse.Namespace) -> int:
     context = args.context or board_context(args.project)
     cmd = args.cmd
+    if cmd == "confine":
+        command = args.command[1:] if args.command[:1] == ["--"] else args.command
+        try:
+            if not command:
+                raise ValueError("usage: polypack-board confine <agent> -- <command>")
+            confine.run(args.name, command)
+        except (ValueError, OSError) as exc:
+            print(f"error: {exc}", file=sys.stderr); return 1
     if cmd == "protocol":
         print(PROTOCOL.format(context=context)); return 0
     if cmd == "tokens":

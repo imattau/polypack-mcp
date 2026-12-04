@@ -133,17 +133,29 @@ Every agent runs without a window. Its output goes to `~/.local/state/polypack-b
 with `polypack-board activity <task>` and shown in the board. No launch command carries a flag that skips an
 agent's permission checks. With no window, what an agent may do depends on the agent:
 
-| Agent | When something needs permission |
-|---|---|
-| Claude Code | A desktop notification asks you; only **Allow once** allows (see below). |
-| Codex | Cannot ask (`codex exec`, workspace-write sandbox). The board memory tools are pre-approved; anything else needing approval fails. |
-| Antigravity, Copilot | Cannot ask. The board memory tools are allowed for that run only; anything else needing approval is denied. |
-| Hermes | Dangerous commands follow `approvals.single_query_mode` (default `deny`). |
-| OpenCode, Amp | Their own rules apply. OpenCode's defaults let most tools, including shell commands, run without asking. |
-| pi, OpenClaw | They have no permission prompts (see Adding agents). |
+Claude Code, Codex, Antigravity and OpenCode get the same room: they can read, edit and run commands inside the
+task's folder (the project's `cwd`), and cannot write elsewhere.
+
+| Agent | How it is held to the folder | Network for commands | Beyond that |
+|---|---|---|---|
+| Claude Code | Its own sandbox (needs `bubblewrap` and `socat`) | Blocked | A desktop notification asks you; only **Allow once** allows (see below). |
+| Codex | Its own `workspace-write` sandbox | Blocked | Refused. |
+| Antigravity | `polypack-board confine` | Open | Refused. |
+| OpenCode | `polypack-board confine` | Open | Refused. |
+| Copilot | Only the board memory tools are allowed | | Refused. |
+| **Hermes** | **Not confined** | Open | It runs its tools in its own gateway service, which a sandbox around its command cannot reach. Dangerous commands follow `approvals.single_query_mode` (default `deny`); other commands run, anywhere. |
+| Amp | **Not confined**; its own rules apply | | |
+| pi, OpenClaw | **Not confined** and no permission prompts (see Adding agents) | | |
+
+`polypack-board confine <agent> -- <command>` uses bubblewrap: the system is readable, only the folder and the
+agent's own state are writable (its settings stay read-only), `/tmp` is private and the human signing key is hidden.
+The network stays open because the agent needs it to reach its model. Antigravity signs in through the keyring, so
+it gets a filtered session bus (`xdg-dbus-proxy`) that reaches the keyring only; that is the whole keyring. Without
+these tools, or with a folder as wide as your home directory, the agent is not started. Reading is not restricted
+for any agent.
 
 The board memory tools are `memory_recall`, `memory_get`, `graph_query`, `memory_update`,
-`memory_store_with_link` and `memory_link`; none deletes. Amp, pi and OpenClaw have not been tried with a real
+`memory_store_with_link`, `memory_link` and `memory_batch`; none deletes. Amp, pi and OpenClaw have not been tried with a real
 board task. OpenClaw works through its gateway, so pausing or cancelling may not stop a turn already running there.
 
 The `PermissionRequest` hook for Claude Code applies to dispatched runs only. No answer, dismissal or any error
