@@ -65,6 +65,18 @@ you have none, or a repository name.
    Comment ids are the `id` fields in `openComments` from `skill_get`; list only those your version fixes.
 5. **A new skill:** propose one when you worked out a procedure that will be needed again.
 
+**Build skills from sections.** A section is one self-contained thing, such as "restart the shell safely" or
+"check the theme applied", that another skill could use as it stands. Make `steps` a short overview (what the
+sections are for and their order) and pass `sections=[{{"title": ..., "text": ...}}, {{"id": <existing>}}]` to
+`skill_propose`. Before writing one, call `skill_find` with what it covers: its `sections` lists approved ones
+you can reuse by `id`; reuse rather than copy. Put nothing about a single skill's task inside a section. A few
+lines that nothing else would need can stay in `steps` alone.
+
+Reading: `skill_get` lists a skill's sections; fetch only those you need with `skill_get(name, project,
+section=<title or id>)`, and name the one at fault in `skill_comment(..., section=<title>)`. Proposing a new
+version: leaving `sections` out keeps the current ones; to change one, pass the whole list, with `id` for those
+unchanged.
+
 Before proposing: `skill_find` and `skill_get` do not show proposals still waiting. Look for one with
 `memory_list(context="omarchy/<project>/skills", kind="skill")` (global skills: `omarchy/skills`). A skill
 takes at most 5 waiting proposals.

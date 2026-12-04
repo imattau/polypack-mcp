@@ -21,7 +21,7 @@ PROPOSES = "PROPOSES_MERGE"
 MAX_SOURCES = 10
 # Parts of a task thread. They are a record of what happened and are never merged.
 THREAD_KINDS = ("task", "reply", "result", "handoff", "blocked", "steer", "control", "ack", "plan", PROPOSAL,
-                "skill", "skill-comment")
+                "skill", "skill-comment", "skill-section")
 # Edges that only describe the merged-away copy and mean nothing on the one that stays.
 DROPPED = (PROPOSES, "SUPERSEDES", "SUPERSEDED_BY", "CONSOLIDATED_FROM")
 

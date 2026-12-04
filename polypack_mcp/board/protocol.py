@@ -26,7 +26,7 @@ A "has revision N, expected M" error means another agent won: pick another task.
 
 Skills are how-to instructions the human approved: `skill_find(task=<task>, project=<middle of the context>)`,
 then `skill_get`. Report on each one you use with `skill_comment`, and offer a reusable procedure you worked out
-with `skill_propose` (it waits for the human). Pass `agent=<you>`; call these outside `memory_batch`.
+with `skill_propose` (it waits for the human), built from small sections, reusing ones `skill_find` shows. Pass `agent=<you>`; call these outside `memory_batch`.
 
 If a memory tool named in a skill is refused: read through `memory_batch` (`memory_list`, `memory_context`,
 `memory_thread`), store with `memory_store_with_link`, and correct a record by storing a linked correction.

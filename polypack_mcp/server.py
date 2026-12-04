@@ -597,7 +597,7 @@ def create_server(backend: MemoryBackend | None = None, host: str = "127.0.0.1",
         if not confirm:
             raise ValueError("memory_delete requires confirm=true")
         with operation_lock.write():
-            skills.guard_delete(backend.get(memory_id))
+            skills.guard_delete(backend, backend.get(memory_id))
             return backend.delete(memory_id, expected_revision=expected_revision)
 
     @mcp.tool()
@@ -754,7 +754,8 @@ def create_server(backend: MemoryBackend | None = None, host: str = "127.0.0.1",
 
     @mcp.tool()
     def skill_find(task: str = "", project: str = "default", limit: int = 5) -> dict:
-        """Find approved skills (how-to instructions) that fit a task: names and "use when" lines only.
+        """Find approved skills (how-to instructions) that fit a task: names and "use when" lines only,
+        plus matching sections of them, which can be read alone or reused in a new skill.
 
         Call this before starting work, then skill_get for one that fits. project is the middle of your
         board context (omarchy/<project>/board; the whole context works too), "default" if you have
@@ -764,29 +765,36 @@ def create_server(backend: MemoryBackend | None = None, host: str = "127.0.0.1",
             return skills.find(backend, task, project, limit)
 
     @mcp.tool()
-    def skill_get(name: str, project: str = "default") -> dict:
-        """The approved version of a skill, with agents' open comments on it."""
+    def skill_get(name: str, project: str = "default", section: str = "") -> dict:
+        """The approved version of a skill: its overview, the titles of its sections, and agents' open
+        comments. Set section to a title or id from that list to read just that section.
+        """
         with operation_lock.read():
-            return skills.get(backend, name, project)
+            return skills.get(backend, name, project, section)
 
     @mcp.tool()
     def skill_propose(name: str, when: str, steps: str, project: str = "default", agent: str = "unknown",
-                      addresses: list[str] | None = None) -> dict:
+                      addresses: list[str] | None = None, sections: list[dict] | None = None) -> dict:
         """Propose a new skill, or a better version of one with the same name. It is not used until the
         human approves it. when says what situation calls for it; steps is the full text, including how
         to check it worked and known pitfalls. addresses lists the comment ids this version fixes.
+        For a long skill make steps an overview and put the detail in sections, in order, each
+        {"title": ..., "text": ...} to write one or {"id": ...} to reuse one (from this skill or
+        another in the project or global). Leave sections out to keep the current ones; [] drops them.
         Never include secrets.
         """
         with operation_lock.write():
-            return skills.propose(backend, service, name, when, steps, project, agent, addresses)
+            return skills.propose(backend, service, name, when, steps, project, agent, addresses, sections)
 
     @mcp.tool()
-    def skill_comment(skill_id: str, type: str, note: str = "", agent: str = "unknown") -> dict:
+    def skill_comment(skill_id: str, type: str, note: str = "", agent: str = "unknown",
+                      section: str = "") -> dict:
         """Report on a skill version after using it. type is worked, problem, outdated or suggestion;
-        a note is needed for all but worked. This changes nothing in the skill itself.
+        a note is needed for all but worked. section (title or id) says which part it is about.
+        This changes nothing in the skill itself.
         """
         with operation_lock.write():
-            return skills.comment(backend, service, skill_id, type, note, agent)
+            return skills.comment(backend, service, skill_id, type, note, agent, section)
 
     @mcp.tool()
     def graph_query(operation: str, id: str | None = None, source: str | None = None,

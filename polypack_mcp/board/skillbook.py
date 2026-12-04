@@ -27,10 +27,27 @@ async def overview(caller: Caller, key: bytes | None) -> list[dict]:
         for skill in skills.collect(await _list(caller, context, skills.KIND), key).values():
             skill.update(project=None if context == skills.GLOBAL_CONTEXT else context.split("/")[1],
                          comments=skills.open_comments(comments, skill, key))
+            for version in [*skill["history"], *skill["pending"]]:  # current is one of history
+                await _assemble(caller, version)
             for proposal in skill["pending"]:
                 proposal["changes"] = changes(skill, proposal)
             found.append(skill)
     return found
+
+
+async def _section(caller: Caller, row: dict) -> str | None:
+    try:
+        return skills.section_text(await caller.call("memory_get", memory_id=row["id"]), row)
+    except BoardError:
+        return None
+
+
+async def _assemble(caller: Caller, version: dict) -> None:
+    """Show a version whole, sections included, so the human reads everything they would approve."""
+    for row in version["sections"]:
+        text = await _section(caller, row)
+        version["content"] += (f"\n\n## {row['title']}  [section {row['id'][:8]}]\n\n"
+                               f"{'(MISSING OR ALTERED: this version cannot be used)' if text is None else text}")
 
 
 def changes(skill: dict, proposal: dict) -> str:
@@ -57,9 +74,16 @@ async def _version(caller: Caller, ref: str) -> dict:
 async def _sign(caller: Caller, key: bytes, memory: dict, action: str, context: str | None = None) -> dict:
     context = context or memory["context"]
     addresses = memory["metadata"].get("addresses") or []
+    sections = skills.listed_sections(memory["metadata"])
+    if sections is None:
+        raise BoardError("its section list is malformed")
+    if action == skills.APPROVE:
+        for row in sections:
+            if await _section(caller, row) is None:
+                raise BoardError(f"section {row['title']!r} is missing or altered; not approving")
     ts = max(time.time(), float(memory["metadata"].get("ts") or 0) + 0.001)
     meta = {**memory["metadata"], "author": "human", "action": action, "ts": ts, "addresses": addresses,
-            "sig": signing.sign(key, memory["id"], action, skills.payload(context, memory["content"], addresses), ts)}
+            "sig": signing.sign(key, memory["id"], action, skills.payload(context, memory["content"], addresses, sections), ts)}
     return await caller.call("memory_update", memory_id=memory["id"], patch={"metadata": meta, "context": context},
                              expected_revision=memory["revision"])
 
@@ -106,7 +130,10 @@ async def make_global(caller: Caller, key: bytes, name: str, project: str) -> in
     for version in sorted(skill["history"], key=lambda v: v["signedAt"]):
         await _sign(caller, key, await caller.call("memory_get", memory_id=version["id"]), version["state"],
                     skills.GLOBAL_CONTEXT)
-    for item in [await caller.call("memory_get", memory_id=v["id"]) for v in skill["pending"]] + comments:
+    parts = {row["id"] for v in [*skill["history"], *skill["pending"]] for row in v["sections"]}
+    moved = [await caller.call("memory_get", memory_id=i) for i in sorted(parts)]
+    moved = [m for m in moved if m["context"] == skill["context"]]
+    for item in [await caller.call("memory_get", memory_id=v["id"]) for v in skill["pending"]] + comments + moved:
         await caller.call("memory_update", memory_id=item["id"], patch={"context": skills.GLOBAL_CONTEXT},
                           expected_revision=item["revision"])
     return len(skill["history"])

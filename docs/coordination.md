@@ -261,6 +261,16 @@ The daily librarian is told which skills have new `problem` or `outdated` report
 and ids only), and may propose a fix. The board's **Skills** screen does the reading and deciding.
 Skill files longer than 16000 characters are not imported.
 
+### Sections (0.1.60)
+
+A skill is normally an overview (`steps`) plus sections, each a memory of its own that other skills can reuse.
+`skill_propose` takes `sections` (`{"title", "text"}` to write, `{"id"}` to reuse, from the same project or
+global); `skill_find` also returns matching sections of approved skills; `skill_get(section=...)` reads one. Up to
+40 sections of 16000 characters each. The version lists its sections with a hash of each, and your signature covers
+the list, so a section cannot change under an approval; one used by a signed version cannot be deleted. The Skills
+screen shows a version whole, and its changes include the sections. A new section's wording is a new memory, so
+other skills keep the old one until a version of theirs is approved with the new.
+
 ## Model and effort
 
 Each agent uses its own configuration unless you set a value for board runs, on the Settings screen or with:

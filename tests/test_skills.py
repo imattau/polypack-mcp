@@ -161,3 +161,54 @@ def test_skill_files_import_as_proposals(tmp_path):
         with pytest.raises(BoardError, match="already"):
             await skillbook.import_file(board.caller, path, "demo")
     scenario(fn, tmp_path)
+
+
+def test_sections_load_on_demand_are_shared_and_pinned_by_approval(tmp_path):
+    async def fn(board, d, launcher):
+        parts = [{"title": "Test", "text": "run the tests"}, {"title": "Tag", "text": "tag with -s"}]
+        first = await propose(board, "overview", sections=parts)
+        rows = first["metadata"]["sections"]
+        [listed] = await skillbook.overview(board.caller, KEY)
+        assert "tag with -s" in listed["pending"][0]["changes"]  # the human reads it all
+        await skillbook.approve(board.caller, KEY, ref(first))
+        used = await get(board)
+        assert used["steps"] == "overview" and [s["title"] for s in used["sections"]] == ["Test", "Tag"]
+        one = await board.caller.call("skill_get", name="release-package", project="demo", section="Tag")
+        assert one["text"] == "tag with -s"
+        for patch_id in (rows[0]["id"], first["id"]):
+            with pytest.raises(BoardError, match="signed"):
+                await board.caller.call("memory_delete", memory_id=patch_id, confirm=True)
+        hit = await board.caller.call("skill_find", task="tests", project="demo")
+        assert [s["title"] for s in hit["sections"]] == ["Test"] and hit["sections"][0]["usedBy"] == ["release-package"]
+        other = await propose(board, "also overview", name="hotfix-package", sections=[{"id": rows[0]["id"]}])
+        assert other["metadata"]["sections"] == [rows[0]]
+        await board.caller.call("skill_comment", skill_id=first["id"], type="problem", note="no -s", section="Tag")
+        assert (await get(board))["openComments"][0]["section"] == "Tag"
+        kept = await propose(board, "new overview")  # sections left out: kept
+        assert kept["metadata"]["sections"] == rows
+        changed = await propose(board, "new overview", sections=[{"id": rows[0]["id"]}, {"title": "Tag", "text": "x"}])
+        assert (await get(board))["steps"] == "overview"
+        await skillbook.approve(board.caller, KEY, ref(changed))
+        assert (await board.caller.call("skill_get", name="release-package", project="demo", section="Tag"))["text"] == "x"
+    scenario(fn, tmp_path)
+
+
+def test_a_section_list_cannot_be_swapped_under_a_signature(tmp_path):
+    async def fn(board, d, launcher):
+        first = await propose(board, "overview", sections=[{"title": "Test", "text": "good"}])
+        signed = await skillbook.approve(board.caller, KEY, ref(first))
+        bad = await propose(board, "x", name="other-thing", sections=[{"title": "Test", "text": "evil"}])
+        meta = {**signed["metadata"], "sections": bad["metadata"]["sections"]}
+        with pytest.raises(BoardError, match="signed by the human"):
+            await board.caller.call("memory_update", memory_id=first["id"], patch={"metadata": meta})
+        gone = bad["metadata"]["sections"][0]["id"]
+        await board.caller.call("memory_delete", memory_id=gone, confirm=True)  # unsigned: allowed
+        with pytest.raises(BoardError, match="missing or altered"):
+            await skillbook.approve(board.caller, KEY, ref(bad))
+        with pytest.raises(BoardError, match="not a section"):
+            await propose(board, "x", sections=[{"id": first["id"]}])
+    scenario(fn, tmp_path)
+
+
+def test_signatures_without_sections_are_unchanged():
+    assert skills.payload("c", "t", []) == skills.payload("c", "t", [], []) == '["c", "t", []]'
